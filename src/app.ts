@@ -1,4 +1,4 @@
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -119,7 +119,7 @@ export function buildServices(env: Env, db: Db, options: BuildOptions = {}): Ser
   const challanPdf = new ChallanPdfService(db, env.APP_NAME, env.APP_TIMEZONE);
   const workshopBillPdf = new WorkshopBillPdfService(db);
   // customer media fetched from Meta + copies of what we sent live NEXT TO (never inside) the public uploads root
-  const whatsapp = new WhatsAppService(db, crypto, options.provider ?? new MetaCloudProvider(), { appName: env.APP_NAME, timezone: env.APP_TIMEZONE, invoicePdf: options.invoicePdf ?? new InvoicePdfService(db, env.APP_NAME), challanPdf, workshopBillPdf, mediaDir: resolve(dirname(resolve(env.UPLOAD_DIR)), 'whatsapp_media') });
+  const whatsapp = new WhatsAppService(db, crypto, options.provider ?? new MetaCloudProvider(), { appName: env.APP_NAME, timezone: env.APP_TIMEZONE, invoicePdf: options.invoicePdf ?? new InvoicePdfService(db, env.APP_NAME), challanPdf, workshopBillPdf, mediaDir: resolve(dirname(resolve(env.UPLOAD_DIR)), 'whatsapp_media', basename(resolve(env.UPLOAD_DIR))) });
   const hooks = options.hooks ?? whatsappOrderHooks(db, whatsapp, env.APP_NAME);
   const limiter = new LoginRateLimiter(db, env.LOGIN_LOCKOUT_MINUTES);
   const auth = new AuthService(db, limiter, { maxLoginAttempts: env.MAX_LOGIN_ATTEMPTS, lockoutMinutes: env.LOGIN_LOCKOUT_MINUTES });

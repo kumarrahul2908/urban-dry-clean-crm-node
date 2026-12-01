@@ -33,6 +33,8 @@ describe.skipIf(!on)('tenant provisioning', () => {
     await tmpl.db.execute('INSERT INTO role_permissions (role_id, permission_id) VALUES (3,1)');
     await tmpl.db.execute("INSERT INTO settings (setting_key, setting_value) VALUES ('business_name','TEMPLATE CO') ON DUPLICATE KEY UPDATE setting_value='TEMPLATE CO'");
     await tmpl.db.execute("INSERT INTO settings (setting_key, setting_value) VALUES ('invoice_prefix_counter','99'), ('currency_symbol','Rs.') ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)");
+    await tmpl.db.execute("INSERT INTO settings (setting_key, setting_value) VALUES ('firebase_service_account_encrypted','SECRET'),('whatsapp_webhook_verify_token','tok'),('challan_whatsapp_numbers','[\"9876543210\"]') ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)");
+    await tmpl.db.execute("INSERT INTO notification_templates (template_key, channel, body, language, is_active, category) VALUES ('udc_bulk_x','WhatsApp','b','en',1,'MARKETING')");
     await tmpl.db.execute("INSERT INTO customers (customer_code, full_name, mobile) VALUES ('TC1', 'Template Customer', '1')"); // transactional data must NOT be cloned
     await ctl.db.execute('SET FOREIGN_KEY_CHECKS = 0'); for (const t of ['tenant_domains', 'tenants', 'tenant_events']) await ctl.db.execute(`DROP TABLE IF EXISTS ${t}`);
     await initControlSchema(ctl.db);
@@ -54,6 +56,12 @@ describe.skipIf(!on)('tenant provisioning', () => {
       expect(await v('invoice_prefix_counter')).toBe('0');
       expect(await v('currency_symbol')).toBe('Rs.');
       expect((await db.query('SELECT 1 FROM customers')).length).toBe(0);
+      // per-business secrets / contacts and the template business's bulk (Meta) templates are NOT inherited; return reasons are
+      expect(await v('firebase_service_account_encrypted')).toBeUndefined();
+      expect(await v('whatsapp_webhook_verify_token')).toBeUndefined();
+      expect(await v('challan_whatsapp_numbers')).toBeUndefined();
+      expect((await db.query('SELECT 1 FROM notification_templates WHERE category IS NOT NULL')).length).toBe(0);
+      expect((await db.query('SELECT 1 FROM return_reasons')).length).toBeGreaterThan(0);
       expect((await db.query('SELECT 1 FROM roles WHERE role_name = "Super Admin"')).length).toBe(1);
       expect((await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM role_permissions'))[0]!.n).toBe(1);
       expect((await db.query<{ store_name: string }>('SELECT store_name FROM stores'))[0]!.store_name).toBe('Main');

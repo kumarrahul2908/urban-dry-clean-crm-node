@@ -11,12 +11,13 @@ export const adminEnv = (env: Env, database = 'information_schema'): Env => ({
 });
 
 /** Always copied from the template database. */
-export const CORE_TABLES = ['roles', 'permissions', 'role_permissions', 'order_statuses', 'payment_types', 'urgent_levels', 'taxes', 'notification_templates', 'tag_design_fields', 'invoice_design_fields', 'invoice_design_toggles'];
+export const CORE_TABLES = ['roles', 'permissions', 'role_permissions', 'order_statuses', 'payment_types', 'urgent_levels', 'taxes', 'notification_templates', 'tag_design_fields', 'invoice_design_fields', 'invoice_design_toggles', 'return_reasons'];
 /** Default dry-clean catalogue (copied unless `catalog: false`). */
 export const CATALOG_TABLES = ['categories', 'services', 'garments', 'brands', 'colors', 'defects', 'discounts', 'expense_categories', 'price_lists', 'price_list_items', 'price_list_service_rates'];
 /** Settings that must start fresh for a new business. */
 const RESET_SETTINGS: Record<string, string> = { invoice_prefix_counter: '0', order_number_counter: '0', payment_prefix_counter: '0', refund_prefix_counter: '0', short_order_seq_counter: '0', logo_path: '' };
-const SKIP_SETTINGS = ['order_photo_retention_days'];
+/** Never inherited from the template: per-business secrets / contacts (Firebase service account is encrypted with the template's key anyway) and the retention override. */
+const SKIP_SETTINGS = ['order_photo_retention_days', 'firebase_service_account_encrypted', 'whatsapp_webhook_verify_token', 'challan_whatsapp_numbers'];
 
 export interface ProvisionInput {
   slug: string; name: string; host: string;
@@ -74,6 +75,10 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
       // 2. reference data
       const want = [...CORE_TABLES, ...(input.catalog === false ? [] : CATALOG_TABLES)].filter((x) => tables.includes(x));
       for (const tb of want) await t.execute(`INSERT INTO ${ident(dbName)}.${ident(tb)} SELECT * FROM ${ident(input.templateDb)}.${ident(tb)}`);
+      // bulk-campaign templates belong to the template business's own Meta account (WABA): only the system templates are inherited
+      if (want.includes('notification_templates')) {
+        try { await t.execute(`DELETE FROM ${ident(dbName)}.notification_templates WHERE category IS NOT NULL`); } catch { /* template not yet migrated to the category column */ }
+      }
       // 3. settings: template defaults, counters/branding reset, business name set
       await t.execute(`INSERT INTO ${ident(dbName)}.settings SELECT * FROM ${ident(input.templateDb)}.settings WHERE setting_key NOT IN (${SKIP_SETTINGS.map(() => '?').join(',')})`, SKIP_SETTINGS);
       for (const [k, v] of Object.entries({ ...RESET_SETTINGS, business_name: input.name })) {
