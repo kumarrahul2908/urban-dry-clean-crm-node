@@ -38,10 +38,14 @@ import { registerMobileUploadRoutes } from './routes/mobile/uploads.js';
 import { registerMobileQcRoutes } from './routes/mobile/qc.js';
 import { registerMobileFulfillmentRoutes } from './routes/mobile/fulfillment.js';
 import { registerMobileWorkshopRoutes } from './routes/mobile/workshop.js';
+import { registerMobileChallanRoutes } from './routes/mobile/challans.js';
 import { registerMobileWhatsAppRoutes } from './routes/mobile/whatsapp.js';
+import { registerMobileAdminRoutes } from './routes/mobile/admin.js';
+import { registerMobileWaAdminRoutes } from './routes/mobile/waAdmin.js';
+import { registerMobileWaMarketingRoutes } from './routes/mobile/waMarketing.js';
 import { registerWebRoutes } from './web/routes.js';
 import { registerWhatsAppWebhook } from './routes/whatsappWebhook.js';
-import { WhatsAppService, type InvoicePdfGenerator } from './services/whatsappService.js';
+import { WhatsAppService, type ChallanPdfGenerator, type InvoicePdfGenerator } from './services/whatsappService.js';
 import { PasswordResetService } from './services/passwordReset.js';
 import { MetaCloudProvider, type WhatsAppProvider } from './whatsapp/provider.js';
 import { whatsappOrderHooks } from './services/whatsappHooks.js';
@@ -50,6 +54,8 @@ import { WebSessionStore } from './web/session.js';
 import { PackingService } from './services/packingService.js';
 import { DatabaseBackupService } from './services/databaseBackupService.js';
 import { InvoicePdfService } from './services/invoicePdf.js';
+import { ChallanPdfService } from './services/challanPdf.js';
+import { ChallanService } from './services/challanService.js';
 
 export interface Services {
   env: Env;
@@ -78,6 +84,8 @@ export interface Services {
   printConfig: PrintConfigService;
   packing: PackingService;
   backup: DatabaseBackupService;
+  challanPdf: ChallanPdfService;
+  challans: ChallanService;
   web: { sessions: WebSessionStore; /** nav entries whose page exists in this app (is_file() in header.php) */ pages: Set<string>; navShowAll: boolean };
 }
 
@@ -97,6 +105,7 @@ export interface BuildOptions {
   /** Override the WhatsApp provider (tests). Default: Meta Cloud API. */
   provider?: WhatsAppProvider;
   invoicePdf?: InvoicePdfGenerator;
+  challanPdf?: ChallanPdfGenerator;
   /** Render every sidebar link as live (PHP's is_file() is always true there) — used by HTML-parity tests. */
   navShowAll?: boolean;
 }
@@ -104,7 +113,7 @@ export interface BuildOptions {
 export function buildServices(env: Env, db: Db, options: BuildOptions = {}): Services {
   const crypto = new Crypto(env.APP_SECRET_KEY);
   const audit0 = new AuditLog(db);
-  const whatsapp = new WhatsAppService(db, crypto, options.provider ?? new MetaCloudProvider(), { appName: env.APP_NAME, timezone: env.APP_TIMEZONE, invoicePdf: options.invoicePdf ?? new InvoicePdfService(db, env.APP_NAME) });
+  const whatsapp = new WhatsAppService(db, crypto, options.provider ?? new MetaCloudProvider(), { appName: env.APP_NAME, timezone: env.APP_TIMEZONE, invoicePdf: options.invoicePdf ?? new InvoicePdfService(db, env.APP_NAME), challanPdf: options.challanPdf ?? new ChallanPdfService(db, env.APP_NAME) });
   const hooks = options.hooks ?? whatsappOrderHooks(db, whatsapp, env.APP_NAME);
   const limiter = new LoginRateLimiter(db, env.LOGIN_LOCKOUT_MINUTES);
   const auth = new AuthService(db, limiter, { maxLoginAttempts: env.MAX_LOGIN_ATTEMPTS, lockoutMinutes: env.LOGIN_LOCKOUT_MINUTES });
@@ -144,6 +153,8 @@ export function buildServices(env: Env, db: Db, options: BuildOptions = {}): Ser
     passwordReset: new PasswordResetService(db, whatsapp, audit, env.APP_URL),
     orders: new OrderService(db, audit, wallet, pricing, finance, notifications, hooks, env.APP_TIMEZONE),
     backup: new DatabaseBackupService(env),
+    challanPdf: new ChallanPdfService(db, env.APP_NAME),
+    challans: new ChallanService(db, audit),
   };
 }
 
@@ -215,7 +226,11 @@ export async function buildApp(services: Services, tenancy?: { install(app: Fast
   await app.register(registerMobileQcRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileFulfillmentRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileWorkshopRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileChallanRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileWhatsAppRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileAdminRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileWaAdminRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileWaMarketingRoutes, { prefix: '/api/mobile' });
   await app.register(registerWhatsAppWebhook);
   await app.register(registerWebRoutes);
   return app;

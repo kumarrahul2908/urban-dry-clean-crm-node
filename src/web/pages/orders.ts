@@ -1,12 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { code128Svg } from '../../lib/barcodeCode128.js';
+import { addDays } from '../../lib/dates.js';
 import { phpEmpty, phpRound } from '../../lib/php.js';
 import { WebRedirect, WebText, forbiddenPage, webPage, type WebCtx } from '../context.js';
 import { flt, formArray, int, numberFormat, urlencode } from '../format.js';
 import { e, html, jsonEncode, raw, type Raw } from '../html.js';
 import { layout } from '../layout.js';
 import { invoicePdfScriptTag, invoiceScriptBase, invoiceScriptEnd, invoiceScriptPdf, invoiceScriptWhatsapp, invoiceStyle } from './invoice.static.js';
-import { orderListStyle, orderPaymentScript, orderRefundScript, orderViewScript, orderViewStyle, receiptStyle } from './orders.static.js';
+import { orderListStyle, orderPaymentScript, orderRefundScript, orderViewScript, orderViewStyle, orderWorkshopActionsScript, receiptStyle } from './orders.static.js';
 
 type Row = Record<string, any>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -20,7 +21,7 @@ const notFound = (ctx: WebCtx) => { ctx.flashSet('danger', 'Order not found.'); 
 const orEmpty = (v: unknown, fallback: string) => { const s = e(v === null || v === undefined ? '' : String(v)); return s !== '' && s !== '0' ? s : fallback; };
 
 export function registerOrderPages(app: FastifyInstance) {
-  const { db, orders } = app.services;
+  const { db, orders, workshop } = app.services;
   const storeDenied = (ctx: WebCtx, what: string) => new WebText(`<h2>403 - Access Denied</h2><p>You are not authorized to ${what} for this order's store.</p><p><a href="${ctx.baseUrl('modules/orders/list.php')}">Back to Orders</a></p>`, 403);
   /** Auth::canActAsStoreForOrder() */
   const canActAsStoreForOrder = (ctx: WebCtx, orderStoreId: number) => {
@@ -29,26 +30,69 @@ export function registerOrderPages(app: FastifyInstance) {
   };
 
   // ---- list ------------------------------------------------------------------------------------
+  const PER_PAGE_OPTIONS = [20, 50, 100, 200];
+  const DATE_FIELDS: Record<string, string> = { order_date: 'Order Date', due_date: 'Due Date' };
   webPage(app, '/modules/orders/list', { auth: 'orders.view' }, async (ctx, req) => {
     const q = req.query as Record<string, unknown>;
     const search = clean(q.q), statusFilter = int(q.status_id), dateFrom = clean(q.from), dateTo = clean(q.to);
+    const dateField = Object.prototype.hasOwnProperty.call(DATE_FIELDS, clean(q.date_field)) ? clean(q.date_field) : 'order_date';
     const page = Math.max(1, int(q.page) || 1);
-    const perPage = 20, offset = (page - 1) * perPage;
+    // Validated ONCE into its own variable and used everywhere below (pagination math, SQL LIMIT, the
+    // page links, the <select>'s selected option) -- never re-derived from the raw query param a
+    // second time. The live PHP bug this avoids: a per-page ternary re-checked `$_GET['per_page']`
+    // directly instead of the already-defaulted value, so a request with none at all hit
+    // `(int)null === 0` right there and divided by zero computing the page count.
+    const rawPerPage = int(q.per_page);
+    const perPage = PER_PAGE_OPTIONS.includes(rawPerPage) ? rawPerPage : 20;
+    const offset = (page - 1) * perPage;
     let where = '1=1';
     const params: unknown[] = [];
     if (search !== '') { where += ' AND (o.order_number LIKE ? OR o.invoice_number LIKE ? OR c.full_name LIKE ? OR c.mobile LIKE ?)'; const like = `%${search}%`; params.push(like, like, like, like); }
     if (statusFilter) { where += ' AND o.status_id = ?'; params.push(statusFilter); }
-    if (dateFrom !== '') { where += ' AND DATE(o.order_date) >= ?'; params.push(dateFrom); }
-    if (dateTo !== '') { where += ' AND DATE(o.order_date) <= ?'; params.push(dateTo); }
-    const total = int((await db.query<Row>(`SELECT COUNT(*) AS n FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${where}`, params))[0]!.n);
+    // dateField is checked against the DATE_FIELDS allow-list above before ever reaching the query.
+    if (dateFrom !== '') { where += ` AND DATE(o.${dateField}) >= ?`; params.push(dateFrom); }
+    if (dateTo !== '') { where += ` AND DATE(o.${dateField}) <= ?`; params.push(dateTo); }
+    // order_items.pieces_per_unit is its own order-time-frozen copy of garments.pieces_per_unit (a
+    // Set garment's piece count at the moment it was ordered), the same convention piecesInLine()
+    // and every other "physical garment count" in this app already uses -- joining garments here
+    // instead would both use its CURRENT config (which can drift from what was true at order time)
+    // and silently exclude weight-mode orders (order_items.garment_id is NULL there).
+    const garmentsExpr = `(SELECT COALESCE(SUM(oi.quantity * GREATEST(oi.pieces_per_unit, 1)), 0) FROM order_items oi WHERE oi.order_id = o.id)`;
+    const stats = (await db.query<Row>(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(o.grand_total), 0) AS total_amount, COALESCE(SUM(o.current_due), 0) AS total_due, COALESCE(SUM(${garmentsExpr}), 0) AS total_garments
+       FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${where}`, params))[0]!;
+    const total = int(stats.n);
     const rows = await db.query<Row>(
-      `SELECT o.*, c.full_name, c.mobile, os.status_label, os.color FROM orders o JOIN customers c ON c.id = o.customer_id JOIN order_statuses os ON os.id = o.status_id
+      `SELECT o.*, c.full_name, c.mobile, c.address, os.status_label, os.color, ${garmentsExpr} AS garment_count
+       FROM orders o JOIN customers c ON c.id = o.customer_id JOIN order_statuses os ON os.id = o.status_id
        WHERE ${where} ORDER BY o.id DESC LIMIT ${perPage} OFFSET ${offset}`, params);
     const totalPages = Math.ceil(total / perPage);
     const statuses = await db.query<Row>('SELECT id, status_label FROM order_statuses ORDER BY sort_order');
-    const hasFilters = search !== '' || !!statusFilter || dateFrom !== '' || dateTo !== '';
+    const hasFilters = search !== '' || !!statusFilter || dateFrom !== '' || dateTo !== '' || dateField !== 'order_date';
     const showingFrom = total ? offset + 1 : 0, showingTo = Math.min(offset + perPage, total);
-    const pageUrl = (p: number) => `?q=${urlencode(search)}&status_id=${statusFilter}&from=${urlencode(dateFrom)}&to=${urlencode(dateTo)}&page=${p}`;
+    const baseQuery = (p: number, overrides: Partial<{ from: string; to: string; per_page: number }> = {}) =>
+      `?q=${urlencode(search)}&status_id=${statusFilter}&date_field=${dateField}&from=${urlencode(overrides.from ?? dateFrom)}&to=${urlencode(overrides.to ?? dateTo)}&per_page=${overrides.per_page ?? perPage}&page=${p}`;
+    const pageUrl = (p: number) => baseQuery(p);
+
+    // Quick date-range presets, computed server-side from ctx.today (not the browser's clock) so the
+    // links are plain, bookmarkable GETs -- each one is just a &from=&to= pair, same as typing dates in
+    // by hand. "This Week" is a direct ISO day-of-week calculation (today's weekday number, Monday=1,
+    // walked back to Monday), not a relative-date string -- the live PHP page used a 'monday this week'
+    // style string instead, which breaks specifically when today already IS Monday (it rolls to NEXT
+    // Monday rather than staying put).
+    const today = ctx.today;
+    const isoDow = new Date(`${today}T00:00:00Z`).getUTCDay() || 7;
+    const mondayThisWeek = addDays(today, -(isoDow - 1));
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const lastMonthEnd = addDays(monthStart, -1);
+    const lastMonthStart = `${lastMonthEnd.slice(0, 7)}-01`;
+    const quickRanges: [string, string, string][] = [
+      ['Today', today, today],
+      ['Yesterday', addDays(today, -1), addDays(today, -1)],
+      ['This Week', mondayThisWeek, today],
+      ['This Month', monthStart, today],
+      ['Last Month', lastMonthStart, lastMonthEnd],
+    ];
     const money = await ctx.loadMoney();
     const u = (p: string) => ctx.baseUrl(p);
 
@@ -105,6 +149,12 @@ export function registerOrderPages(app: FastifyInstance) {
               <option value="${s.id}" ${sel(statusFilter === Number(s.id))}>${s.status_label}</option>`)}
           </select>
         </div>
+        <div class="ol-field">
+          <select name="date_field" class="form-select ol-input">
+            ${Object.entries(DATE_FIELDS).map(([val, label]) => html`
+              <option value="${val}" ${sel(dateField === val)}>${label}</option>`)}
+          </select>
+        </div>
         <div class="ol-field ol-field--dates">
           <label>From</label>
           <input type="date" name="from" class="form-control ol-input" value="${dateFrom}">
@@ -113,17 +163,28 @@ export function registerOrderPages(app: FastifyInstance) {
           <label>To</label>
           <input type="date" name="to" class="form-control ol-input" value="${dateTo}">
         </div>
+        <div class="ol-field">
+          <select name="per_page" class="form-select ol-input">
+            ${PER_PAGE_OPTIONS.map((pp) => html`
+              <option value="${pp}" ${sel(perPage === pp)}>${pp} / page</option>`)}
+          </select>
+        </div>
         <button class="ol-apply-btn" type="submit"><i class="fa-solid fa-magnifying-glass"></i><span>Search</span></button>
         ${hasFilters ? html`
           <a href="?" class="ol-clear-btn" title="Clear all filters"><i class="fa-solid fa-xmark"></i><span>Clear</span></a>` : ''}
       </form>
 
+      <div class="d-flex flex-wrap gap-2 mb-3">
+        ${quickRanges.map(([label, from, to]) => html`
+          <a href="${baseQuery(1, { from, to })}" class="btn btn-sm ${dateFrom === from && dateTo === to ? 'btn-secondary' : 'btn-outline-secondary'}">${label}</a>`)}
+      </div>
+
       <div class="table-responsive udc-cards-wrap">
         <table class="table table-hover align-middle udc-cards ol-table">
-          <thead><tr><th>Order#</th><th>Customer</th><th>Date</th><th>Due</th><th>Status</th><th class="text-end">Total</th><th class="text-end">Due Amt</th></tr></thead>
+          <thead><tr><th>Order#</th><th>Customer</th><th>Address</th><th>Date</th><th>Due</th><th>Status</th><th class="text-end">Garments</th><th class="text-end">Total</th><th class="text-end">Due Amt</th></tr></thead>
           <tbody>
           ${rows.length === 0 ? html`
-            <tr><td colspan="7" class="ol-empty">
+            <tr><td colspan="9" class="ol-empty">
               <i class="fa-solid fa-inbox"></i>
               <span>${hasFilters ? 'No orders match these filters.' : 'No orders yet.'}</span>
             </td></tr>` : ''}
@@ -131,13 +192,24 @@ export function registerOrderPages(app: FastifyInstance) {
             <tr>
               <td class="udc-card-head udc-card-title"><a href="${u('modules/orders/view.php?id=' + o.id)}">${o.order_number}</a></td>
               <td class="udc-card-head">${o.full_name}<div class="text-muted small">${o.mobile}</div></td>
+              <td data-label="Address" class="small text-muted">${orEmpty(o.address, '—')}</td>
               <td data-label="Order Date">${raw(ctx.date(o.order_date))}</td>
               <td data-label="Due Date">${raw(ctx.date(o.due_date))}</td>
               <td data-label="Status"><span class="ol-status" style="background:${o.color}">${o.status_label}</span></td>
+              <td class="text-end" data-label="Garments">${numberFormat(flt(o.garment_count), 0)}</td>
               <td class="text-end" data-label="Total">${raw(money(o.grand_total))}</td>
               <td class="text-end udc-card-total ol-due${flt(o.current_due) > 0 ? ' ol-due--open' : ''}" data-label="Due Amt">${raw(money(o.current_due))}</td>
             </tr>`)}
           </tbody>
+          ${rows.length > 0 ? html`
+          <tfoot>
+            <tr class="ol-totals-row fw-bold">
+              <td colspan="6" class="text-end">Totals (${numberFormat(total, 0)} ${total === 1 ? 'order' : 'orders'}):</td>
+              <td class="text-end">${numberFormat(flt(stats.total_garments), 0)}</td>
+              <td class="text-end">${raw(money(flt(stats.total_amount)))}</td>
+              <td class="text-end">${raw(money(flt(stats.total_due)))}</td>
+            </tr>
+          </tfoot>` : ''}
         </table>
       </div>
 
@@ -316,6 +388,29 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
     const dueAmount = flt(receivableRow?.due_amount ?? 0);
     const paymentTypesForModal = await db.query<Row>('SELECT id, type_name FROM payment_types WHERE is_active=1 ORDER BY sort_order');
     const history = await db.query<Row>("SELECT al.*, u.full_name AS user_name FROM audit_logs al LEFT JOIN users u ON u.id = al.user_id WHERE al.module = 'orders' AND al.record_id = ? ORDER BY al.created_at DESC LIMIT 50", [String(id)]);
+
+    // Order Detail: Send to Workshop / Receive from Workshop -- same garments this order's own item
+    // list above already shows, just filtered to what's actionable right now. Skipped for weight-mode
+    // (Laundry) orders, which have their own Pending/In-Progress queue on workshop_queue instead.
+    let pendingWorkshopItems: Row[] = [];
+    let receivableWorkshopItems: Row[] = [];
+    let sendWorkshops: Row[] = [];
+    if (!weightMode && ctx.can('workshop.manage')) {
+      pendingWorkshopItems = items.filter((it) => it.item_status === 'Pending');
+      if (pendingWorkshopItems.length) sendWorkshops = await db.query<Row>('SELECT id, workshop_name FROM workshops WHERE is_active=1 ORDER BY workshop_name');
+      const wiRows = await db.query<Row>(
+        `SELECT wi.id, wi.order_item_id FROM workshop_items wi JOIN order_items oi ON oi.id = wi.order_item_id WHERE oi.order_id = ? AND wi.status != 'Rejected' ORDER BY wi.id DESC`, [id]);
+      const latestByItem = new Map<number, number>();
+      for (const w of wiRows) if (!latestByItem.has(Number(w.order_item_id))) latestByItem.set(Number(w.order_item_id), Number(w.id));
+      const itemsById = new Map(items.map((it) => [Number(it.id), it]));
+      for (const [itemId, wiId] of latestByItem) {
+        const current = await workshop.getCurrentStatus(wiId);
+        if (!['Store Received', 'Unprocessed', 'Rejected'].includes(current)) {
+          const it = itemsById.get(itemId);
+          receivableWorkshopItems.push({ item_id: itemId, garment_name: it?.garment_name ?? '', current_status: current });
+        }
+      }
+    }
     const isEditable = await orders.isEditable(order as { status_id: number });
     const u = (p: string) => ctx.baseUrl(p);
     const cancelled = order.status_key === 'cancelled';
@@ -395,6 +490,10 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
         </div>` : ''}` : ''}
       ${ctx.can('payments.refund') && flt(order.total_paid) > 0 ? html`
         <a href="${u('modules/orders/refund.php?id=' + id)}" class="ov-btn ov-btn--danger"><i class="fa-solid fa-rotate-left"></i>${cancelled ? 'Process Refund' : 'Refund'}</a>` : ''}
+      ${pendingWorkshopItems.length > 0 ? html`
+        <button type="button" class="ov-btn" id="btnSendWorkshop"><i class="fa-solid fa-paper-plane"></i>Send to Workshop</button>` : ''}
+      ${receivableWorkshopItems.length > 0 ? html`
+        <button type="button" class="ov-btn" id="btnReceiveWorkshop"><i class="fa-solid fa-truck-ramp-box"></i>Receive from Workshop</button>` : ''}
       ${isEditable && ctx.can('orders.cancel') ? html`
         <button class="ov-btn ov-btn--danger" id="btnCancelOrder"><i class="fa-solid fa-ban"></i>Cancel</button>` : ''}
     </div>
@@ -589,6 +688,60 @@ ${isEditable && (ctx.can('orders.edit') || ctx.can('orders.cancel')) ? html`
 </div>
 
 ${raw(orderViewScript(u, jsonEncode, e, { id, csrf: ctx.csrfToken(), defaultPaymentTypeId: String(paymentTypesForModal[0]?.id ?? '0') }))}` : ''}
+
+${pendingWorkshopItems.length > 0 ? html`
+<div class="modal fade" id="sendWorkshopModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title">Send to Workshop</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div id="sendWsError" class="alert alert-danger d-none"></div>
+        <label class="form-label small">Workshop</label>
+        <select id="sendWsWorkshop" class="form-select mb-3">
+          <option value="">Choose workshop...</option>
+          ${sendWorkshops.map((w) => html`<option value="${w.id}">${w.workshop_name}</option>`)}
+        </select>
+        <label class="form-label small">Garments</label>
+        <div class="mb-3" style="max-height:220px;overflow:auto;">
+          ${pendingWorkshopItems.map((it) => html`
+          <div class="form-check"><input class="form-check-input ws-send-check" type="checkbox" value="${it.id}" id="wsSend${it.id}" checked>
+            <label class="form-check-label small" for="wsSend${it.id}">${it.garment_name} — ${it.service_name}</label></div>`)}
+        </div>
+        <label class="form-label small">Remarks (optional)</label>
+        <input type="text" id="sendWsRemarks" class="form-control">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="sendWsConfirmBtn">Send</button>
+      </div>
+    </div>
+  </div>
+</div>` : ''}
+
+${receivableWorkshopItems.length > 0 ? html`
+<div class="modal fade" id="receiveWorkshopModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title">Receive from Workshop</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div id="receiveWsError" class="alert alert-danger d-none"></div>
+        <div class="mb-3" style="max-height:260px;overflow:auto;">
+          ${receivableWorkshopItems.map((it) => html`
+          <div class="form-check"><input class="form-check-input ws-receive-check" type="checkbox" value="${it.item_id}" id="wsRecv${it.item_id}" checked>
+            <label class="form-check-label small" for="wsRecv${it.item_id}">${it.garment_name} <span class="text-muted">(${it.current_status})</span></label></div>`)}
+        </div>
+        <label class="form-label small">Remarks (optional)</label>
+        <input type="text" id="receiveWsRemarks" class="form-control">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="receiveWsConfirmBtn">Receive</button>
+      </div>
+    </div>
+  </div>
+</div>` : ''}
+
+${pendingWorkshopItems.length > 0 || receivableWorkshopItems.length > 0 ? raw(orderWorkshopActionsScript(u, e, { id })) : ''}
 `);
   });
 
@@ -1201,4 +1354,56 @@ ${raw(invoiceScriptPdf(String(order.invoice_number ?? '').replace(/[^A-Za-z0-9_-
   jsonAction('add_item', 'orders.edit', (ctx, p) => orders.addItem(int(p.order_id), p, { userId: ctx.data.user_id!, ip: ctx.req.ip }, ctx.can('pos.manual_rate_override')));
   jsonAction('remove_item', 'orders.edit', (ctx, p) => orders.removeItem(int(p.order_id), int(p.item_id), { userId: ctx.data.user_id!, ip: ctx.req.ip }));
   jsonAction('cancel', 'orders.cancel', (ctx, p) => orders.cancelOrder(int(p.order_id), clean(p.reason), { userId: ctx.data.user_id!, ip: ctx.req.ip }));
+
+  // ---- workshop actions scoped to one order (Order Detail: Send to Workshop / Receive from Workshop) --
+  // No new business logic -- these call the SAME WorkshopService methods the dedicated Send/Receive
+  // Workshop pages (modules/workshop/send.php, receive.php) already use. What's new, since this is
+  // reached from a single order's own page rather than a cross-order queue, is the extra check those
+  // pages don't need: every submitted item must actually belong to THIS order.
+  const orderItemIdsForOrder = async (orderId: number, raw: unknown): Promise<{ ids: number[] } | { error: string }> => {
+    const ids = Array.isArray(raw) ? [...new Set(raw.map((x) => int(x)).filter((n) => n > 0))] : [];
+    if (!ids.length) return { error: 'Select at least one item.' };
+    const rows = await db.query<{ id: number }>('SELECT id FROM order_items WHERE id IN (?) AND order_id = ?', [ids, orderId]);
+    if (rows.length !== ids.length) return { error: 'One or more items do not belong to this order.' };
+    return { ids };
+  };
+  jsonAction('send_to_workshop', 'workshop.manage', async (ctx, p) => {
+    const resolved = await orderItemIdsForOrder(int(p.order_id), p.item_ids);
+    if ('error' in resolved) return { success: false, errors: [resolved.error] };
+    const result = await workshop.createChallan(int(p.workshop_id), resolved.ids, clean(p.remarks), { userId: ctx.data.user_id!, ip: ctx.req.ip }) as Row;
+    return result;
+  });
+  jsonAction('receive_from_workshop', 'workshop.manage', async (ctx, p) => {
+    const resolved = await orderItemIdsForOrder(int(p.order_id), p.item_ids);
+    if ('error' in resolved) return { success: false, errors: [resolved.error] };
+    const remarks = clean(p.remarks);
+    const a = { userId: ctx.data.user_id!, ip: ctx.req.ip };
+    // Resolve each order_item's own (most recent, not-Rejected) workshop_items row, then receive it the
+    // same two-path way the dedicated Receive Workshop page's "Receive" button does: storeReceive() (via
+    // returnToStore() first if still at 'Completed') for a properly completed item, forceStoreReceive()
+    // for anything else.
+    const wis = await db.query<{ id: number; order_item_id: number }>(
+      "SELECT id, order_item_id FROM workshop_items WHERE order_item_id IN (?) AND status != 'Rejected' ORDER BY id DESC", [resolved.ids]);
+    const wiByItem = new Map<number, number>();
+    for (const w of wis) if (!wiByItem.has(Number(w.order_item_id))) wiByItem.set(Number(w.order_item_id), Number(w.id));
+    const errors: string[] = [];
+    let received = 0;
+    for (const itemId of resolved.ids) {
+      const wiId = wiByItem.get(itemId);
+      if (!wiId) { errors.push(`Item #${itemId} was never sent to a workshop.`); continue; }
+      const current = await workshop.getCurrentStatus(wiId);
+      let r: { success: boolean; errors?: string[] };
+      if (current === 'Completed' || current === 'Returned') {
+        if (current === 'Completed') {
+          const r1 = await workshop.returnToStore(wiId, a, '');
+          if (!r1.success) { errors.push(...(r1.errors ?? [])); continue; }
+        }
+        r = await workshop.storeReceive(wiId, a, remarks);
+      } else {
+        r = await workshop.forceStoreReceive(wiId, a, remarks);
+      }
+      if (r.success) received++; else errors.push(...(r.errors ?? [`Could not receive item #${itemId}.`]));
+    }
+    return received > 0 ? { success: true, received_count: received, errors } : { success: false, errors: errors.length ? errors : ['Could not receive any items.'] };
+  });
 }
