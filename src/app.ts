@@ -40,6 +40,9 @@ import { registerMobileFulfillmentRoutes } from './routes/mobile/fulfillment.js'
 import { registerMobileWorkshopRoutes } from './routes/mobile/workshop.js';
 import { registerMobileChallanRoutes } from './routes/mobile/challans.js';
 import { registerMobileWhatsAppRoutes } from './routes/mobile/whatsapp.js';
+import { registerMobileAdminRoutes } from './routes/mobile/admin.js';
+import { registerMobileWaAdminRoutes } from './routes/mobile/waAdmin.js';
+import { registerMobileWaMarketingRoutes } from './routes/mobile/waMarketing.js';
 import { registerWebRoutes } from './web/routes.js';
 import { registerWhatsAppWebhook } from './routes/whatsappWebhook.js';
 import { WhatsAppService, type ChallanPdfGenerator, type InvoicePdfGenerator } from './services/whatsappService.js';
@@ -225,6 +228,9 @@ export async function buildApp(services: Services, tenancy?: { install(app: Fast
   await app.register(registerMobileWorkshopRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileChallanRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileWhatsAppRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileAdminRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileWaAdminRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileWaMarketingRoutes, { prefix: '/api/mobile' });
   await app.register(registerWhatsAppWebhook);
   await app.register(registerWebRoutes);
   return app;
