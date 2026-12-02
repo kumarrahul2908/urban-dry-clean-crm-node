@@ -183,3 +183,10 @@ PHP ↔ Node test against the real PHP code (`PARITY_PHP_APP=/tmp/php-parity`, s
 ### Known follow-ups
 * `format_date()` still converts full datetimes from UTC to the display zone (unchanged in PHP). Since the connection is now IST, values written after 21 Nov are shifted twice by every page that uses it; pages that use PHP's own `date()` (e.g. the Delivered Orders report) are right. Fix in both apps together (`wallDate()` in `web/format.ts` is the "no conversion" helper).
 * The six failures that were red before this port (laundry-rate server-side resolution, see "Backend fixes 2026-11-01") are unchanged: `parity.test.ts` ×3, `endpoint-parity.test.ts` ×3.
+
+### Parity tests and the deliberate Node fixes
+
+Three Node-side fixes above change behaviour the real PHP still has, so the PHP-vs-Node parity tests are written to stay on the path both sides agree on:
+* **Laundry rate** (`createLaundryOrder` resolves the rate from the price list): the laundry cases in `parity.test.ts` / `endpoint-parity.test.ts` send the configured rate (61.37), otherwise PHP would price from the client's number and Node from the price list.
+* **`rate_override` needs `manual_override`**: the weight-lines case sends `manual_override: true` with its override, so both go through the authorised override path.
+* **`workshop_status` on Laundry rows of `workshop_queue`**: Node adds it, PHP never had it; the key is ignored on those rows only (piece rows are still compared).
