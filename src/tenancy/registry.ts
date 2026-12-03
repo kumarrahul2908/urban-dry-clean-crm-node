@@ -17,6 +17,8 @@ export interface TenantRow {
 export interface TenantRuntime { info: TenantInfo; services: Services; row: TenantRow }
 
 const SERVICE_TTL_MS = 60_000;
+/** How long a hostname → business row (status, plan, limits) is cached: short, so suspensions and plan changes made by the operator CLI show up quickly. */
+const HOST_TTL_MS = 10_000;
 const MAX_POOLS = 50;
 
 export const controlEnv = (env: Env): Env => ({
@@ -44,7 +46,7 @@ export class TenantRegistry {
   async resolveHost(hostname: string): Promise<TenantRow | null> {
     const host = hostname.toLowerCase().replace(/:\d+$/, '');
     const hit = this.hostCache.get(host);
-    if (hit && Date.now() - hit.at < SERVICE_TTL_MS) return hit.row;
+    if (hit && Date.now() - hit.at < HOST_TTL_MS) return hit.row;
     const row = (await this.control.query<TenantRow>('SELECT t.*, p.code AS plan_code, p.max_stores, p.max_users, p.max_orders_month FROM tenants t JOIN tenant_domains d ON d.tenant_id = t.id LEFT JOIN plans p ON p.id = t.plan_id WHERE d.hostname = ?', [host]))[0] ?? null;
     this.hostCache.set(host, { at: Date.now(), row });
     return row;

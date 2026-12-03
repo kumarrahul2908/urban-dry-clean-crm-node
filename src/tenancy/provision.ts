@@ -11,12 +11,13 @@ export const adminEnv = (env: Env, database = 'information_schema'): Env => ({
 });
 
 /** Always copied from the template database. */
-export const CORE_TABLES = ['roles', 'permissions', 'role_permissions', 'order_statuses', 'payment_types', 'urgent_levels', 'taxes', 'notification_templates', 'tag_design_fields', 'invoice_design_fields', 'invoice_design_toggles'];
+export const CORE_TABLES = ['roles', 'permissions', 'role_permissions', 'order_statuses', 'payment_types', 'urgent_levels', 'taxes', 'notification_templates', 'tag_design_fields', 'invoice_design_fields', 'invoice_design_toggles', 'return_reasons'];
 /** Default dry-clean catalogue (copied unless `catalog: false`). */
 export const CATALOG_TABLES = ['categories', 'services', 'garments', 'brands', 'colors', 'defects', 'discounts', 'expense_categories', 'price_lists', 'price_list_items', 'price_list_service_rates'];
 /** Settings that must start fresh for a new business. */
-const RESET_SETTINGS: Record<string, string> = { invoice_prefix_counter: '0', order_number_counter: '0', payment_prefix_counter: '0', refund_prefix_counter: '0', short_order_seq_counter: '0', logo_path: '' };
-const SKIP_SETTINGS = ['order_photo_retention_days'];
+const RESET_SETTINGS: Record<string, string> = { invoice_prefix_counter: '0', order_number_counter: '0', payment_prefix_counter: '0', refund_prefix_counter: '0', short_order_seq_counter: '0', logo_path: '', orders_scope_to_store: '1' };
+/** Never inherited from the template: per-business secrets / contacts (Firebase service account is encrypted with the template's key anyway) and the retention override. */
+const SKIP_SETTINGS = ['order_photo_retention_days', 'firebase_service_account_encrypted', 'whatsapp_webhook_verify_token', 'challan_whatsapp_numbers'];
 
 export interface ProvisionInput {
   slug: string; name: string; host: string;
@@ -56,7 +57,9 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
     const local = ['localhost', '127.0.0.1', '::1'].includes(dbHost);
     const grantHosts = local ? ['localhost', '127.0.0.1'] : ['%'];
     for (const gh of grantHosts) {
-      await a.execute(`CREATE USER ${q(dbUser)}@'${gh}' IDENTIFIED BY ?`, [dbPass]); userCreated = true;
+      // IF NOT EXISTS + ALTER: a user left behind by an earlier half-finished signup of the same slug must not block the retry
+      await a.execute(`CREATE USER IF NOT EXISTS ${q(dbUser)}@'${gh}' IDENTIFIED BY ?`, [dbPass]); userCreated = true;
+      await a.execute(`ALTER USER ${q(dbUser)}@'${gh}' IDENTIFIED BY ?`, [dbPass]);
       await a.execute(`GRANT ALL PRIVILEGES ON ${ident(dbName)}.* TO ${q(dbUser)}@'${gh}'`);
     }
 
@@ -66,7 +69,8 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
     await a.tx(async (t) => {
       await t.execute('SET FOREIGN_KEY_CHECKS = 0');
       for (const tb of tables) {
-        const ddl = (await t.query<Record<string, string>>(`SHOW CREATE TABLE ${ident(input.templateDb)}.${ident(tb)}`))[0]!['Create Table']!;
+        // drop the template's AUTO_INCREMENT counter so every new business numbers its rows from 1
+        const ddl = (await t.query<Record<string, string>>(`SHOW CREATE TABLE ${ident(input.templateDb)}.${ident(tb)}`))[0]!['Create Table']!.replace(/\sAUTO_INCREMENT=\d+/, '');
         await t.execute(`USE ${ident(dbName)}`);
         await t.execute(ddl);
         await t.execute(`USE ${ident(input.templateDb)}`);
@@ -74,6 +78,10 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
       // 2. reference data
       const want = [...CORE_TABLES, ...(input.catalog === false ? [] : CATALOG_TABLES)].filter((x) => tables.includes(x));
       for (const tb of want) await t.execute(`INSERT INTO ${ident(dbName)}.${ident(tb)} SELECT * FROM ${ident(input.templateDb)}.${ident(tb)}`);
+      // bulk-campaign templates belong to the template business's own Meta account (WABA): only the system templates are inherited
+      if (want.includes('notification_templates')) {
+        try { await t.execute(`DELETE FROM ${ident(dbName)}.notification_templates WHERE category IS NOT NULL`); } catch { /* template not yet migrated to the category column */ }
+      }
       // 3. settings: template defaults, counters/branding reset, business name set
       await t.execute(`INSERT INTO ${ident(dbName)}.settings SELECT * FROM ${ident(input.templateDb)}.settings WHERE setting_key NOT IN (${SKIP_SETTINGS.map(() => '?').join(',')})`, SKIP_SETTINGS);
       for (const [k, v] of Object.entries({ ...RESET_SETTINGS, business_name: input.name })) {
@@ -86,8 +94,9 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
     const tenv: Env = { ...env, DB_HOST: env.PROVISION_DB_HOST ?? env.DB_HOST, DB_PORT: env.PROVISION_DB_PORT ?? env.DB_PORT, DB_NAME: dbName, DB_USER: dbUser, DB_PASS: dbPass };
     const tp = createPool(tenv);
     try {
-      const org = await tp.db.execute('INSERT INTO organizations (org_name, org_code) VALUES (?, ?)', [input.name, input.slug.toUpperCase().slice(0, 30)]);
-      await tp.db.execute("INSERT INTO stores (organization_id, store_name, store_type, is_active) VALUES (?, 'Main', 'main', 1)", [org.insertId]);
+      // explicit id 1: stores.organization_id defaults to 1, so every later store insert (master data, imports) must find this row
+      await tp.db.execute('INSERT INTO organizations (id, org_name, org_code) VALUES (1, ?, ?)', [input.name, input.slug.toUpperCase().slice(0, 30)]);
+      await tp.db.execute("INSERT INTO stores (organization_id, store_name, store_type, is_active) VALUES (1, 'Main', 'main', 1)");
       const role = (await tp.db.query<{ id: number }>("SELECT id FROM roles WHERE role_name = 'Super Admin' LIMIT 1"))[0];
       if (!role) throw new Error('template has no "Super Admin" role');
       await tp.db.execute('INSERT INTO users (role_id, full_name, username, email, mobile, password_hash, store_id, is_active) VALUES (?,?,?,?,?,?,NULL,1)',
