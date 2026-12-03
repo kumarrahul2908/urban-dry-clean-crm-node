@@ -38,6 +38,13 @@ describe.skipIf(!on)('template database from the repo', () => {
       expect(r.migrations).toBeGreaterThan(10);
       expect((await tdb.db.query('SELECT 1 FROM users')).length).toBe(0);
       expect((await tdb.db.query('SELECT 1 FROM customers')).length).toBe(0);
+      // ready-made shop roles: a manager that can sell but not manage users / settings, and the permission-less role set is never empty
+      const roles = (await tdb.db.query<{ role_name: string }>('SELECT role_name FROM roles')).map((x) => x.role_name);
+      expect(roles).toEqual(expect.arrayContaining(['Super Admin', 'Store Manager', 'Counter Staff', 'QC & Packing', 'Delivery Manager', 'Workshop Staff', 'Accountant']));
+      const perms = async (role: string) => (await tdb.db.query<{ k: string }>('SELECT p.permission_key AS k FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id JOIN roles r ON r.id = rp.role_id WHERE r.role_name = ?', [role])).map((x) => x.k);
+      const mgr = await perms('Store Manager');
+      expect(mgr).toContain('pos.create'); expect(mgr).not.toContain('users.manage'); expect(mgr).not.toContain('master.manage');
+      expect(await perms('Counter Staff')).toContain('customers.create');
       expect((await tdb.db.query('SELECT 1 FROM orders')).length).toBe(0);
       expect((await tdb.db.query('SELECT 1 FROM order_statuses')).length).toBeGreaterThan(3);
       expect((await tdb.db.query('SELECT 1 FROM garments')).length).toBeGreaterThan(0);
@@ -59,5 +66,26 @@ describe.skipIf(!on)('template database from the repo', () => {
       const page = await app.inject({ method: 'GET', url: path, headers: { host: 'fromrepo.test', cookie } });
       expect(page.statusCode, path).toBe(200);
     }
+
+    // Admin → Manage Roles (SaaS only): starter roles listed, create + edit + delete a role, Super Admin untouchable
+    const roles = await app.inject({ method: 'GET', url: '/modules/admin/roles.php', headers: { host: 'fromrepo.test', cookie } });
+    expect(roles.statusCode).toBe(200);
+    for (const n of ['Store Manager', 'Counter Staff', 'Accountant']) expect(roles.body).toContain(n);
+    const tok = /name="csrf_token" value="([0-9a-f]{64})"/.exec(roles.body)?.[1] ?? '';
+    const post = (fields: [string, string][]) => app.inject({ method: 'POST', url: '/modules/admin/roles.php', headers: { host: 'fromrepo.test', cookie, 'content-type': 'application/x-www-form-urlencoded' }, payload: new URLSearchParams([['csrf_token', tok], ...fields]).toString() });
+    expect((await post([['action', 'create'], ['role_name', 'Night Supervisor']])).statusCode).toBe(302);
+    const tdb2 = createPool(mt.registry.tenantEnv((await mt.registry.list()).find((t) => t.slug === 'fromrepo')!));
+    try {
+      const rid = Number((await tdb2.db.query<{ id: number }>("SELECT id FROM roles WHERE role_name = 'Night Supervisor'"))[0]!.id);
+      expect((await post([['action', 'save'], ['role_id', String(rid)], ['perms', 'pos.create'], ['perms', 'orders.view']])).statusCode).toBe(302);
+      expect((await tdb2.db.query<{ k: string }>('SELECT p.permission_key AS k FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ? ORDER BY 1', [rid])).map((x) => x.k)).toEqual(['orders.view', 'pos.create']);
+      const sa = Number((await tdb2.db.query<{ id: number }>("SELECT id FROM roles WHERE role_name = 'Super Admin'"))[0]!.id);
+      await post([['action', 'delete'], ['role_id', String(sa)]]);
+      expect((await tdb2.db.query("SELECT 1 FROM roles WHERE role_name = 'Super Admin'")).length).toBe(1);
+      await post([['action', 'delete'], ['role_id', String(rid)]]);
+      expect((await tdb2.db.query('SELECT 1 FROM roles WHERE id = ?', [rid])).length).toBe(0);
+      // new businesses scope the order list to a store-bound login's own store
+      expect((await tdb2.db.query<{ v: string }>("SELECT setting_value AS v FROM settings WHERE setting_key = 'orders_scope_to_store'"))[0]!.v).toBe('1');
+    } finally { await tdb2.close(); }
   });
 });

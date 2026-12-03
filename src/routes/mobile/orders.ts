@@ -127,8 +127,16 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
   });
 
   // ---- reads -----------------------------------------------------------------------------
+  /** With the `orders_scope_to_store` setting on (new SaaS businesses), a store-bound login only lists its own store's orders; an exact order/invoice number still finds any store's order (cross-store pickups, returns). Floating logins (owner) see all. */
+  const storeScope = async (ctx: { store_id: number | null }, search: string, params: unknown[]): Promise<string> => {
+    if (ctx.store_id === null || (await getSetting(db, 'orders_scope_to_store', '0')) !== '1') return '';
+    if (search === '') { params.push(ctx.store_id); return ' AND o.store_id = ?'; }
+    params.push(ctx.store_id, search, search, search);
+    return ' AND (o.store_id = ? OR o.order_number = ? OR o.short_order_code = ? OR o.invoice_number = ?)';
+  };
+
   route('GET', 'orders_list', async (req) => {
-    await auth(req, 'orders.view');
+    const ctx = await auth(req, 'orders.view');
     const q = req.query as Q;
     const search = qStr(q.q);
     const statusFilter = qInt(q.status_id);
@@ -147,6 +155,7 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
     if (statusFilter) { where += ' AND o.status_id = ?'; params.push(statusFilter); }
     if (dateFrom !== '') { where += ` AND DATE(o.${dateMode}) >= ?`; params.push(dateFrom); }
     if (dateTo !== '') { where += ` AND DATE(o.${dateMode}) <= ?`; params.push(dateTo); }
+    where += await storeScope(ctx, search, params);
     const [{ n }] = (await db.query<{ n: number }>(`SELECT COUNT(*) AS n FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${where}`, params)) as [{ n: number }];
     const results = await db.query(
       `SELECT o.id, o.order_number, o.short_order_code, o.invoice_number, o.order_date, o.due_date, o.order_mode,
@@ -163,16 +172,18 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
   });
 
   route('GET', 'orders_search', async (req) => {
-    await auth(req, 'packing.manage');
+    const ctx = await auth(req, 'packing.manage');
     const q = qStr((req.query as Q).q);
     if (q.length < 2) return ok({ results: [] });
     const like = `%${q}%`;
+    const sp: unknown[] = [];
+    const scope = await storeScope(ctx, q, sp);
     const results = await db.query(
       `SELECT o.id, o.order_number, o.short_order_code, o.invoice_number, c.full_name AS customer_name, c.mobile
        FROM orders o JOIN customers c ON c.id = o.customer_id
-       WHERE o.order_number LIKE ? OR o.short_order_code LIKE ? OR o.invoice_number LIKE ? OR c.full_name LIKE ? OR c.mobile LIKE ?
+       WHERE (o.order_number LIKE ? OR o.short_order_code LIKE ? OR o.invoice_number LIKE ? OR c.full_name LIKE ? OR c.mobile LIKE ?)${scope}
        ORDER BY o.id DESC LIMIT 15`,
-      [like, like, like, like, like],
+      [like, like, like, like, like, ...sp],
     );
     for (const r of results as Raw[]) r.order_number = r.short_order_code ?? r.order_number;
     return ok({ results });

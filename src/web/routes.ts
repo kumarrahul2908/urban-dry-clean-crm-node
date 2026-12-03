@@ -27,6 +27,7 @@ import { registerCustomerReturnPages } from './pages/customerReturns.js';
 import { registerChallanPages } from './pages/challans.js';
 import { registerWhatsAppChatPages } from './pages/waChat.js';
 import { registerAdminUsersPage } from './pages/adminUsers.js';
+import { registerAdminRolesPage } from './pages/adminRoles.js';
 import { registerPricelistImportPage } from './pages/pricelistImport.js';
 import { registerPricingPages } from './pages/pricing.js';
 import { registerPricelistPages } from './pages/pricelist.js';
@@ -88,6 +89,7 @@ export async function registerWebRoutes(app: FastifyInstance) {
   registerPricelistPages(app);
   registerPricingPages(app);
   registerAdminUsersPage(app);
+  registerAdminRolesPage(app);
   registerAdminSettingsPages(app);
   registerAdminBackupPages(app);
   registerAdminOrderPhotoPages(app);

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { code128Svg } from '../../lib/barcodeCode128.js';
 import { phpEmpty, phpRound } from '../../lib/php.js';
+import { getSetting } from '../../services/settings.js';
 import { WebRedirect, WebText, forbiddenPage, webPage, type WebCtx } from '../context.js';
 import { flt, formArray, int, numberFormat, urlencode } from '../format.js';
 import { e, html, jsonEncode, raw, type Raw } from '../html.js';
@@ -47,6 +48,12 @@ export function registerOrderPages(app: FastifyInstance) {
     if (statusFilter) { where += ' AND o.status_id = ?'; params.push(statusFilter); }
     if (dateFrom !== '') { where += ` AND DATE(o.${dateMode}) >= ?`; params.push(dateFrom); }
     if (dateTo !== '') { where += ` AND DATE(o.${dateMode}) <= ?`; params.push(dateTo); }
+    // with the `orders_scope_to_store` setting on (new SaaS businesses) a store-bound login lists only its own store's orders; an exact order/invoice number still finds any store's order. Floating logins (owner) see all.
+    const fixedStore = ctx.fixedStoreId();
+    if (fixedStore !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1') {
+      if (search === '') { where += ' AND o.store_id = ?'; params.push(fixedStore); }
+      else { where += ' AND (o.store_id = ? OR o.order_number = ? OR o.short_order_code = ? OR o.invoice_number = ?)'; params.push(fixedStore, search, search, search); }
+    }
     const total = int((await db.query<Row>(`SELECT COUNT(*) AS n FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${where}`, params))[0]!.n);
     // sum across EVERY matching order (not just the current page), same WHERE as the count above
     const totals = (await db.query<Row>(`SELECT COALESCE(SUM(o.grand_total),0) AS total_amount, COALESCE(SUM(o.current_due),0) AS total_due FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${where}`, params))[0]!;

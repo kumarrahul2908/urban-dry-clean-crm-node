@@ -1,5 +1,6 @@
 import { dMonY } from '../lib/tzFormat.js';
 import { getSetting } from '../services/settings.js';
+import { currentTenant } from '../tenancy/als.js';
 import type { WebCtx } from './context.js';
 import { e, html, jsonEncode, Raw, raw } from './html.js';
 
@@ -130,7 +131,10 @@ export async function layout(ctx: WebCtx, meta: PageMeta, body: Raw | string): P
   const uri = ctx.req.raw.url ?? '';
   const exists = (url: string) => ctx.svc.web.navShowAll || ctx.svc.web.pages.has(url);
 
-  const nav = Object.entries(navSections(isWorkshopStaff)).map(([section, items]) => {
+  const sections = navSections(isWorkshopStaff);
+  // SaaS businesses manage their own shop roles; the single-business (PHP-parity) menu is unchanged
+  if (currentTenant() && sections.Setup) sections.Setup = sections.Setup.flatMap((it) => (it[0] === 'Users & Roles' ? [it, ['Manage Roles', 'fa-id-badge', 'modules/admin/roles.php', 'users.manage'] as typeof it] : [it]));
+  const nav = Object.entries(sections).map(([section, items]) => {
     const visible = items.filter(([, , url, perm]) =>
       (perm === null || ctx.can(perm))
       && (url !== 'modules/audit/index.php' || AUDIT_ROLES.includes(ctx.roleName()))

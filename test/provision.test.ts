@@ -22,7 +22,7 @@ describe.skipIf(!on)('tenant provisioning', () => {
     PROVISION_DB_USER: AU, PROVISION_DB_PASS: process.env.TEST_PROVISION_ADMIN_PASS ?? '' } as NodeJS.ProcessEnv);
   const tmpl = createPool({ ...env, DB_NAME: T! }), ctl = createPool({ ...env, DB_NAME: C! }), adm = createPool({ ...env, DB_NAME: 'information_schema', DB_USER: AU!, DB_PASS: process.env.TEST_PROVISION_ADMIN_PASS ?? '' });
   let mt: MultiTenant; let app: Awaited<ReturnType<typeof buildApp>>;
-  const names = ['udc_t_prov1', 'udc_t_prov2'];
+  const names = ['udc_t_prov1', 'udc_t_prov2', 'udc_t_prov3'];
   const dropAll = async () => { for (const n of names) { await adm.db.execute(`DROP DATABASE IF EXISTS ${n}`); for (const h of ['%', 'localhost', '127.0.0.1']) await adm.db.execute(`DROP USER IF EXISTS '${n.replace('udc_t_', 'udc_')}'@'${h}'`); } };
 
   beforeAll(async () => {
@@ -67,6 +67,8 @@ describe.skipIf(!on)('tenant provisioning', () => {
       expect((await db.query<{ store_name: string }>('SELECT store_name FROM stores'))[0]!.store_name).toBe('Main');
       // the organisation is pinned to id 1, so a second store (stores.organization_id defaults to 1) can be added later
       expect((await db.query<{ id: number }>('SELECT id FROM organizations')).map((o) => Number(o.id))).toEqual([1]);
+      expect((await db.query<{ id: number }>('SELECT id FROM stores')).map((o) => Number(o.id))).toEqual([1]); // counters start at 1, not at the template's
+      expect(await v('orders_scope_to_store')).toBe('1');
       await db.execute("INSERT INTO stores (store_name, store_type) VALUES ('Branch Two', 'branch')");
       expect((await db.query('SELECT 1 FROM stores')).length).toBe(2);
       expect((await db.query<{ password_hash: string }>('SELECT password_hash FROM users'))[0]!.password_hash).toMatch(/^\$2[aby]\$/);
@@ -86,6 +88,12 @@ describe.skipIf(!on)('tenant provisioning', () => {
     const page = await app.inject({ method: 'GET', url: '/modules/dashboard/landing.php', headers: { host: 'prov1.test', cookie: [...jar.values()].join('; ') } });
     expect(page.statusCode).toBe(200); expect(page.body).toContain('Gamma &lt;Press&gt;'); expect(page.body).not.toContain('TEMPLATE CO');
     expect((await tmpl.db.query<{ v: string }>("SELECT setting_value AS v FROM settings WHERE setting_key='invoice_prefix_counter'"))[0]!.v).toBe('99');
+  });
+
+  it('a stale DB user left by an earlier half-finished signup of the same slug does not block the retry', async () => {
+    for (const h of ['localhost', '127.0.0.1']) await adm.db.execute(`CREATE USER IF NOT EXISTS 'udc_prov3'@'${h}' IDENTIFIED BY 'old-password'`);
+    const r = await provisionTenant(env, mt.registry, input('prov3'));
+    expect(r.dbName).toBe('udc_t_prov3');
   });
 
   it('rejects duplicates / bad input and leaves nothing behind on failure', async () => {

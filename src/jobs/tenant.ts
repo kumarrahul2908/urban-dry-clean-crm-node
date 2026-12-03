@@ -4,7 +4,7 @@ import { applyMigrations } from '../db/migrations.js';
 import { provisionTenant } from '../tenancy/provision.js';
 import { addSuperAdmin } from '../tenancy/console.js';
 import { approveSignup } from '../tenancy/signup.js';
-import { initTemplateDb } from '../tenancy/template.js';
+import { ensureStarterRoles, initTemplateDb } from '../tenancy/template.js';
 import { TenantRegistry, controlEnv, initControlSchema } from '../tenancy/registry.js';
 
 /**
@@ -112,7 +112,7 @@ try {
       const tdb = createPool({ ...adminEnv, DB_NAME: name });
       try {
         if (cmd === 'template-init') { const r = await initTemplateDb(tdb.db, (m) => console.log(m)); console.log(`template database ${name} ready (${r.migrations} migrations). Use it with: tenant create --template-db ${name} ...  or SIGNUP_TEMPLATE_DB=${name}`); }
-        else { const r = await applyMigrations(tdb.db, { log: (m) => console.log(m) }); console.log(`template ${name} up to date (${r.applied} applied now, ${r.total} total)`); }
+        else { const r = await applyMigrations(tdb.db, { log: (m) => console.log(m) }); const roles = await ensureStarterRoles(tdb.db); console.log(`template ${name} up to date (${r.applied} applied now, ${r.total} total, ${roles} starter role(s) added)`); }
       } finally { await tdb.close(); }
     } else console.log('commands: init | add | create | template-init | template-migrate | migrate-all | list | suspend | resume | cancel | host-add');
   }

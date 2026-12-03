@@ -15,7 +15,7 @@ export const CORE_TABLES = ['roles', 'permissions', 'role_permissions', 'order_s
 /** Default dry-clean catalogue (copied unless `catalog: false`). */
 export const CATALOG_TABLES = ['categories', 'services', 'garments', 'brands', 'colors', 'defects', 'discounts', 'expense_categories', 'price_lists', 'price_list_items', 'price_list_service_rates'];
 /** Settings that must start fresh for a new business. */
-const RESET_SETTINGS: Record<string, string> = { invoice_prefix_counter: '0', order_number_counter: '0', payment_prefix_counter: '0', refund_prefix_counter: '0', short_order_seq_counter: '0', logo_path: '' };
+const RESET_SETTINGS: Record<string, string> = { invoice_prefix_counter: '0', order_number_counter: '0', payment_prefix_counter: '0', refund_prefix_counter: '0', short_order_seq_counter: '0', logo_path: '', orders_scope_to_store: '1' };
 /** Never inherited from the template: per-business secrets / contacts (Firebase service account is encrypted with the template's key anyway) and the retention override. */
 const SKIP_SETTINGS = ['order_photo_retention_days', 'firebase_service_account_encrypted', 'whatsapp_webhook_verify_token', 'challan_whatsapp_numbers'];
 
@@ -57,7 +57,9 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
     const local = ['localhost', '127.0.0.1', '::1'].includes(dbHost);
     const grantHosts = local ? ['localhost', '127.0.0.1'] : ['%'];
     for (const gh of grantHosts) {
-      await a.execute(`CREATE USER ${q(dbUser)}@'${gh}' IDENTIFIED BY ?`, [dbPass]); userCreated = true;
+      // IF NOT EXISTS + ALTER: a user left behind by an earlier half-finished signup of the same slug must not block the retry
+      await a.execute(`CREATE USER IF NOT EXISTS ${q(dbUser)}@'${gh}' IDENTIFIED BY ?`, [dbPass]); userCreated = true;
+      await a.execute(`ALTER USER ${q(dbUser)}@'${gh}' IDENTIFIED BY ?`, [dbPass]);
       await a.execute(`GRANT ALL PRIVILEGES ON ${ident(dbName)}.* TO ${q(dbUser)}@'${gh}'`);
     }
 
@@ -67,7 +69,8 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
     await a.tx(async (t) => {
       await t.execute('SET FOREIGN_KEY_CHECKS = 0');
       for (const tb of tables) {
-        const ddl = (await t.query<Record<string, string>>(`SHOW CREATE TABLE ${ident(input.templateDb)}.${ident(tb)}`))[0]!['Create Table']!;
+        // drop the template's AUTO_INCREMENT counter so every new business numbers its rows from 1
+        const ddl = (await t.query<Record<string, string>>(`SHOW CREATE TABLE ${ident(input.templateDb)}.${ident(tb)}`))[0]!['Create Table']!.replace(/\sAUTO_INCREMENT=\d+/, '');
         await t.execute(`USE ${ident(dbName)}`);
         await t.execute(ddl);
         await t.execute(`USE ${ident(input.templateDb)}`);
