@@ -65,6 +65,10 @@ describe.skipIf(!on)('tenant provisioning', () => {
       expect((await db.query('SELECT 1 FROM roles WHERE role_name = "Super Admin"')).length).toBe(1);
       expect((await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM role_permissions'))[0]!.n).toBe(1);
       expect((await db.query<{ store_name: string }>('SELECT store_name FROM stores'))[0]!.store_name).toBe('Main');
+      // the organisation is pinned to id 1, so a second store (stores.organization_id defaults to 1) can be added later
+      expect((await db.query<{ id: number }>('SELECT id FROM organizations')).map((o) => Number(o.id))).toEqual([1]);
+      await db.execute("INSERT INTO stores (store_name, store_type) VALUES ('Branch Two', 'branch')");
+      expect((await db.query('SELECT 1 FROM stores')).length).toBe(2);
       expect((await db.query<{ password_hash: string }>('SELECT password_hash FROM users'))[0]!.password_hash).toMatch(/^\$2[aby]\$/);
       // the business's DB user cannot see another business's data
       await expect(db.query(`SELECT 1 FROM ${T}.customers`)).rejects.toThrow();

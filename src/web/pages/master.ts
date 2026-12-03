@@ -158,7 +158,13 @@ ${tiles.map(([label, icon, url, count]) => html`
         if (entity === 'stores') { const lim = await limitError(db, 'stores'); if (lim) errors.push(lim); }
         if (errors.length) return json({ success: false, message: errors.join(' ') }, 422);
         const cols = [ent.nameCol, ...Object.keys(ent.extra)];
-        const vals = [str(input[ent.nameCol]).trim(), ...Object.entries(ent.extra).map(([c, m]) => cast(c, m))];
+        const vals: unknown[] = [str(input[ent.nameCol]).trim(), ...Object.entries(ent.extra).map(([c, m]) => cast(c, m))];
+        // a new store joins the business's existing organisation (stores.organization_id defaults to 1, which is not guaranteed to exist,
+        // e.g. in a business provisioned before the organisation row was pinned to id 1)
+        if (entity === 'stores') {
+          const [org] = await db.query<{ id: number }>('SELECT id FROM organizations ORDER BY id LIMIT 1');
+          if (org) { cols.push('organization_id'); vals.push(Number(org.id)); }
+        }
         const r = await db.execute(`INSERT INTO ${ent.table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, vals);
         await audit.record({ action: 'create', module: entity, recordId: String(r.insertId), newValue: input, userId, ip: req.ip });
         return json({ success: true, id: r.insertId, row: await find(r.insertId) });

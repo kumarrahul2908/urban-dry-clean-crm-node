@@ -91,8 +91,9 @@ export async function provisionTenant(env: Env, registry: TenantRegistry, input:
     const tenv: Env = { ...env, DB_HOST: env.PROVISION_DB_HOST ?? env.DB_HOST, DB_PORT: env.PROVISION_DB_PORT ?? env.DB_PORT, DB_NAME: dbName, DB_USER: dbUser, DB_PASS: dbPass };
     const tp = createPool(tenv);
     try {
-      const org = await tp.db.execute('INSERT INTO organizations (org_name, org_code) VALUES (?, ?)', [input.name, input.slug.toUpperCase().slice(0, 30)]);
-      await tp.db.execute("INSERT INTO stores (organization_id, store_name, store_type, is_active) VALUES (?, 'Main', 'main', 1)", [org.insertId]);
+      // explicit id 1: stores.organization_id defaults to 1, so every later store insert (master data, imports) must find this row
+      await tp.db.execute('INSERT INTO organizations (id, org_name, org_code) VALUES (1, ?, ?)', [input.name, input.slug.toUpperCase().slice(0, 30)]);
+      await tp.db.execute("INSERT INTO stores (organization_id, store_name, store_type, is_active) VALUES (1, 'Main', 'main', 1)");
       const role = (await tp.db.query<{ id: number }>("SELECT id FROM roles WHERE role_name = 'Super Admin' LIMIT 1"))[0];
       if (!role) throw new Error('template has no "Super Admin" role');
       await tp.db.execute('INSERT INTO users (role_id, full_name, username, email, mobile, password_hash, store_id, is_active) VALUES (?,?,?,?,?,?,NULL,1)',
