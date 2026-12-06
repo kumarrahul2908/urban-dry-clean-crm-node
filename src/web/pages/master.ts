@@ -79,6 +79,7 @@ export function registerMasterPages(app: FastifyInstance) {
       ['Services', 'fa-broom', 'services.php', await countQ('services')], ['Tax Rates', 'fa-percent', 'taxes.php', await countQ('taxes')], ['Discount Rules', 'fa-tags', 'discounts.php', await countQ('discounts')],
       ['Urgent Order Levels', 'fa-bolt', 'urgent_levels.php', await countQ('urgent_levels')], ['Payment Types', 'fa-credit-card', 'payment_types.php', await countQ('payment_types')], ['Brands', 'fa-copyright', 'brands.php', await countQ('brands')],
       ['Colors', 'fa-palette', 'colors.php', await countQ('colors')], ['Defects', 'fa-triangle-exclamation', 'defects.php', await countQ('defects')],
+      ['Return Reasons', 'fa-rotate-left', 'return_reasons.php', await countQ('return_reasons')],
     ];
     const u = (p: string) => ctx.baseUrl(p);
     return layout(ctx, { title: 'Master Data' }, html`
@@ -157,7 +158,13 @@ ${tiles.map(([label, icon, url, count]) => html`
         if (entity === 'stores') { const lim = await limitError(db, 'stores'); if (lim) errors.push(lim); }
         if (errors.length) return json({ success: false, message: errors.join(' ') }, 422);
         const cols = [ent.nameCol, ...Object.keys(ent.extra)];
-        const vals = [str(input[ent.nameCol]).trim(), ...Object.entries(ent.extra).map(([c, m]) => cast(c, m))];
+        const vals: unknown[] = [str(input[ent.nameCol]).trim(), ...Object.entries(ent.extra).map(([c, m]) => cast(c, m))];
+        // a new store joins the business's existing organisation (stores.organization_id defaults to 1, which is not guaranteed to exist,
+        // e.g. in a business provisioned before the organisation row was pinned to id 1)
+        if (entity === 'stores') {
+          const [org] = await db.query<{ id: number }>('SELECT id FROM organizations ORDER BY id LIMIT 1');
+          if (org) { cols.push('organization_id'); vals.push(Number(org.id)); }
+        }
         const r = await db.execute(`INSERT INTO ${ent.table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, vals);
         await audit.record({ action: 'create', module: entity, recordId: String(r.insertId), newValue: input, userId, ip: req.ip });
         return json({ success: true, id: r.insertId, row: await find(r.insertId) });

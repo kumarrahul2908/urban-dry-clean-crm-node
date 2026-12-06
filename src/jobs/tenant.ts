@@ -4,6 +4,7 @@ import { applyMigrations } from '../db/migrations.js';
 import { provisionTenant } from '../tenancy/provision.js';
 import { addSuperAdmin } from '../tenancy/console.js';
 import { approveSignup } from '../tenancy/signup.js';
+import { ensureStarterRoles, initTemplateDb } from '../tenancy/template.js';
 import { TenantRegistry, controlEnv, initControlSchema } from '../tenancy/registry.js';
 
 /**
@@ -16,6 +17,8 @@ import { TenantRegistry, controlEnv, initControlSchema } from '../tenancy/regist
  *   admin-add <username> <password>       create / reset an operator-console login (CONTROL_ADMIN_HOST; password >= 12 chars)
  *   plans | plan <slug> <code> [--until YYYY-MM-DD] | extend <slug> <days> | usage   plans, paid-through dates, usage vs limits
  *   migrate-all [--dry]                   apply db/migrations to the control-plane-listed businesses (stops at the first failing business)
+ *   template-init --db NAME [--user U --pass P]  build a ready TEMPLATE database from the repo (schema + migrations + reference data + Super Admin role; no users/customers/orders). Needs PROVISION_DB_* admin account
+ *   template-migrate --db NAME              bring an existing template database up to date with db/migrations
  *   list | suspend <slug> | resume <slug> | cancel <slug> | host-add <slug> <hostname>
  */
 const env = loadEnv();
@@ -98,6 +101,19 @@ try {
       if (!t) throw new Error('no such tenant');
       await control.db.execute('INSERT INTO tenant_domains (hostname, tenant_id) VALUES (?,?)', [String(rest[1]).toLowerCase(), t.id]);
       console.log('host added');
-    } else console.log('commands: init | add | create | migrate-all | list | suspend | resume | cancel | host-add');
+    } else if (cmd === 'template-init' || cmd === 'template-migrate') {
+      const name = flag('db');
+      if (!name || !/^[A-Za-z0-9_]{1,60}$/.test(name)) throw new Error('--db NAME (letters, digits, _) is required');
+      const adminEnv = { ...env, DB_HOST: env.PROVISION_DB_HOST ?? env.DB_HOST, DB_PORT: env.PROVISION_DB_PORT ?? env.DB_PORT, DB_USER: env.PROVISION_DB_USER ?? env.DB_USER, DB_PASS: env.PROVISION_DB_PASS ?? env.DB_PASS, DB_NAME: '' };
+      if (cmd === 'template-init') {
+        const adm = createPool({ ...adminEnv, DB_NAME: 'information_schema' });
+        try { await adm.db.execute(`CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); } finally { await adm.close(); }
+      }
+      const tdb = createPool({ ...adminEnv, DB_NAME: name });
+      try {
+        if (cmd === 'template-init') { const r = await initTemplateDb(tdb.db, (m) => console.log(m)); console.log(`template database ${name} ready (${r.migrations} migrations). Use it with: tenant create --template-db ${name} ...  or SIGNUP_TEMPLATE_DB=${name}`); }
+        else { const r = await applyMigrations(tdb.db, { log: (m) => console.log(m) }); const roles = await ensureStarterRoles(tdb.db); console.log(`template ${name} up to date (${r.applied} applied now, ${r.total} total, ${roles} starter role(s) added)`); }
+      } finally { await tdb.close(); }
+    } else console.log('commands: init | add | create | template-init | template-migrate | migrate-all | list | suspend | resume | cancel | host-add');
   }
 } catch (e) { console.error((e as Error).message); process.exitCode = 1; } finally { await control.close(); }

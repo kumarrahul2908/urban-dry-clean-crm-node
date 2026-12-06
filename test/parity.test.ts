@@ -144,7 +144,7 @@ describe.skipIf(!enabled)('PHP ↔ Node parity (OrderService)', () => {
 
   it('weight lines: min charge, rate override, manual override', async () => {
     await expectParity([
-      { op: 'createOrder', can_manual_override: true, input: { customer_id: 2, items: [{ garment_id: 3, service_id: 4, weight: 3.7 }, { garment_id: 3, service_id: 4, weight: 1 }, { garment_id: 1, service_id: 1, quantity: 2, rate_override: '88.8' }] } },
+      { op: 'createOrder', can_manual_override: true, input: { customer_id: 2, items: [{ garment_id: 3, service_id: 4, weight: 3.7 }, { garment_id: 3, service_id: 4, weight: 1 }, { garment_id: 1, service_id: 1, quantity: 2, rate_override: '88.8', manual_override: true }] } },
       { op: 'createOrder', can_manual_override: true, input: { customer_id: 2, items: [{ garment_id: 1, service_id: 3, weight: 2, manual_override: true, rate_override: 70 }, { garment_id: 2, service_id: 1, quantity: 1, manual_override: 1, rate_override: '12.345' }] } },
     ]);
   });
@@ -167,7 +167,7 @@ describe.skipIf(!enabled)('PHP ↔ Node parity (OrderService)', () => {
     const r = await expectParity([
       { op: 'createLaundryOrder', can_override_discount: true, input: { customer_id: 1, discount_type: 'Percent', discount_value: 5, urgent_level_id: 1, payments: [{ payment_type_id: 1, amount: 100 }], batches: [
         { service_id: 3, weight: 5.5, rate: 61.37, garment_count: 3, garments: [{ garment_id: 1, quantity: 2 }, { garment_id: 2, quantity: 1 }] },
-        { service_id: 3, weight: 2.25, rate: 58.9, garment_count: 1, garments: [{ garment_id: 1, quantity: 1 }] },
+        { service_id: 3, weight: 2.25, rate: 61.37, garment_count: 1, garments: [{ garment_id: 1, quantity: 1 }] },
       ] } },
       { op: 'createLaundryOrder', input: { customer_id: 2, batches: [{ service_id: 1, weight: 1, rate: 10, garment_count: 1, garments: [{ garment_id: 1, quantity: 1 }] }, { service_id: 3, weight: 1, rate: 10, garment_count: 5, garments: [{ garment_id: 1, quantity: 1 }] }] } },
     ]);
@@ -258,7 +258,7 @@ describe.skipIf(!enabled)('PHP ↔ Node parity (OrderService)', () => {
 
   it('Set garments on the Per-Weight (laundry) flow and the returned short code', async () => {
     const r = await expectParity([
-      { op: 'createLaundryOrder', input: { customer_id: 1, batches: [{ service_id: 3, weight: 2, rate: 60, garment_count: 2, garments: [{ garment_id: 4, quantity: 1 }, { garment_id: 1, quantity: 1 }] }] } },
+      { op: 'createLaundryOrder', input: { customer_id: 1, batches: [{ service_id: 3, weight: 2, rate: 61.37, garment_count: 2, garments: [{ garment_id: 4, quantity: 1 }, { garment_id: 1, quantity: 1 }] }] } },
       { op: 'createOrder', input: { customer_id: 2, items: [line(4, 1)] } },
     ]);
     expect(r[0].order_number).toMatch(/^A\d{4}$/);

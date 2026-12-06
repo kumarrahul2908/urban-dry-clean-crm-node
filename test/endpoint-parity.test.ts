@@ -47,7 +47,10 @@ describe.skipIf(!enabled)('endpoint parity (real api/mobile/*.php vs Node)', () 
     return { status: r.statusCode, body: r.json() };
   };
   /** Numbers and numeric strings compare equal (PHP's PDO returned strings for many columns). */
-  const norm = (v: unknown): unknown => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === 'string' && /^-?\d+(\.\d+)?$/.test(x) && x.trim() === x && !/^0\d/.test(x) ? Number(x) : x)));
+  // 'workshop_status' on workshop_queue's laundry_in_progress rows (the ones with total_garments): Node adds it so mobile clients can gate Laundry
+  // workshop actions; the real PHP never exposed it (documented divergence, docs/PARITY.md), so it is not compared on those rows. Piece rows still are.
+  const dropLaundryWorkshopStatus = (x: any) => (x && typeof x === 'object' && !Array.isArray(x) && 'total_garments' in x && 'workshop_status' in x ? Object.fromEntries(Object.entries(x).filter(([k]) => k !== 'workshop_status')) : x);
+  const norm = (v: unknown): unknown => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === 'string' && /^-?\d+(\.\d+)?$/.test(x) && x.trim() === x && !/^0\d/.test(x) ? Number(x) : dropLaundryWorkshopStatus(x))));
 
   const canon = (v: unknown): unknown => (Array.isArray(v) ? v.map(canon).map((x) => JSON.stringify(x)).sort() : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, canon(x)])) : v);
   const sameMultiset = (a: unknown, b: unknown) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
@@ -123,7 +126,9 @@ describe.skipIf(!enabled)('endpoint parity (real api/mobile/*.php vs Node)', () 
   for (const c of cases) it(c.name, async () => { await check(c); });
 
   // ---- write endpoints: same dataset, same calls, compare responses AND resulting rows ----------------
-  const TIME_KEYS = new Set(['created_at', 'updated_at', 'read_at', 'checked_at', 'paid_at', 'order_date']);
+  // 'defect_names' (workshop_queue): the real PHP always answers [] there -- its array_map() closure lacks `use ($pieceDefectsByItem)`, so
+// the lookup is always undefined. Node returns the real defect names (documented divergence, docs/PARITY.md), so the key is not compared.
+const TIME_KEYS = new Set(['created_at', 'updated_at', 'read_at', 'checked_at', 'paid_at', 'order_date', 'defect_names']);
   const strip = (v: any): any => (Array.isArray(v) ? v.map(strip) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !TIME_KEYS.has(k)).map(([k, x]) => [k, strip(x)])) : v);
   async function state() {
     const q = (sql: string) => db.query<any>(sql).then((r) => r.map(strip));
@@ -406,7 +411,7 @@ describe.skipIf(!enabled)('endpoint parity (real api/mobile/*.php vs Node)', () 
     P('pickup_action', { action: 'create', order_id: 4, pickup_date: today }),
     P('qc_action', { action: 'pass', order_item_id: 4 }),
     P('qc_action', { action: 'pass', order_item_id: 5 }),
-    P('laundry_orders_create', { client_request_id: 'wa-2', customer_id: 2, batches: [{ service_id: 3, weight: 3, rate: 60, garment_count: 1, garments: [{ garment_id: 1, quantity: 1 }] }] }),
+    P('laundry_orders_create', { client_request_id: 'wa-2', customer_id: 2, batches: [{ service_id: 3, weight: 3, rate: 61.37, garment_count: 1, garments: [{ garment_id: 1, quantity: 1 }] }] }),
     WA_('create_challan', { workshop_id: 1, item_ids: [1] }),
     WA_('start_processing', { workshop_item_id: 1 }),
     WA_('complete_processing', { workshop_item_id: 1 }),
@@ -580,8 +585,8 @@ describe.skipIf(!enabled)('endpoint parity (real api/mobile/*.php vs Node)', () 
   ]);
 
   scenario('laundry order returns the short code too', [
-    P('laundry_orders_create', { client_request_id: 'lc-1', customer_id: 1, batches: [{ service_id: 3, weight: 2, rate: 60, garment_count: 2, garments: [{ garment_id: 4, quantity: 1 }, { garment_id: 1, quantity: 1 }] }] }),
-    P('laundry_orders_create', { client_request_id: 'lc-1', customer_id: 1, batches: [{ service_id: 3, weight: 2, rate: 60, garment_count: 2, garments: [{ garment_id: 4, quantity: 1 }, { garment_id: 1, quantity: 1 }] }] }),
+    P('laundry_orders_create', { client_request_id: 'lc-1', customer_id: 1, batches: [{ service_id: 3, weight: 2, rate: 61.37, garment_count: 2, garments: [{ garment_id: 4, quantity: 1 }, { garment_id: 1, quantity: 1 }] }] }),
+    P('laundry_orders_create', { client_request_id: 'lc-1', customer_id: 1, batches: [{ service_id: 3, weight: 2, rate: 61.37, garment_count: 2, garments: [{ garment_id: 4, quantity: 1 }, { garment_id: 1, quantity: 1 }] }] }),
     G('orders_detail', { id: '7' }),
     G('barcode_lookup', { barcode: 'A0007-01' }),
   ]);

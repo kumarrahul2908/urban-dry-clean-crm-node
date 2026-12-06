@@ -1,5 +1,6 @@
 import { dMonY } from '../lib/tzFormat.js';
 import { getSetting } from '../services/settings.js';
+import { currentTenant } from '../tenancy/als.js';
 import type { WebCtx } from './context.js';
 import { e, html, jsonEncode, Raw, raw } from './html.js';
 
@@ -17,6 +18,10 @@ const navSections = (workshopStaff: boolean): Record<string, NavItem[]> => ({
     ['New Order (Dry Cleaning)', 'fa-cash-register', 'modules/pos/index.php', 'pos.create'],
     ['New Order (Laundry)', 'fa-weight-scale', 'modules/laundry/index.php', 'pos.create'],
     ['Orders', 'fa-receipt', 'modules/orders/list.php', 'orders.view'],
+    ['Challans', 'fa-file-lines', 'modules/orders/challan_list.php', 'billing.view'],
+    ['Customer Returns', 'fa-rotate-left', 'modules/orders/returns.php', 'orders.view'],
+    ['WhatsApp Messages', 'fa-brands fa-whatsapp', 'modules/whatsapp/messages_list.php', 'billing.view'],
+    ['WhatsApp Bulk Message', 'fa-bullhorn', 'modules/whatsapp/bulk.php', 'whatsapp.settings'],
     ['Due List', 'fa-indian-rupee-sign', 'modules/orders/due_list.php', 'billing.view'],
     ['Customers', 'fa-users', 'modules/customers/list.php', 'customers.view'],
     ['Payments', 'fa-money-bill-wave', 'modules/payments/list.php', 'payments.collect'],
@@ -78,6 +83,7 @@ const navSections = (workshopStaff: boolean): Record<string, NavItem[]> => ({
     ['Users & Roles', 'fa-user-shield', 'modules/admin/users.php', 'users.manage'],
     ['Admin Settings', 'fa-gear', 'modules/admin/settings.php', 'admin.settings'],
     ['Database Backup', 'fa-database', 'modules/admin/backup.php', 'admin.settings'],
+    ['Order Photos', 'fa-images', 'modules/admin/order_photos.php', 'admin.settings'],
     ['Print Settings', 'fa-print', 'modules/admin/print_settings.php', 'master.manage'],
     ['Tag Design', 'fa-tags', 'modules/admin/tag_design.php', 'master.manage'],
     ['Invoice Design', 'fa-file-invoice', 'modules/admin/invoice_design.php', 'master.manage'],
@@ -125,7 +131,10 @@ export async function layout(ctx: WebCtx, meta: PageMeta, body: Raw | string): P
   const uri = ctx.req.raw.url ?? '';
   const exists = (url: string) => ctx.svc.web.navShowAll || ctx.svc.web.pages.has(url);
 
-  const nav = Object.entries(navSections(isWorkshopStaff)).map(([section, items]) => {
+  const sections = navSections(isWorkshopStaff);
+  // SaaS businesses manage their own shop roles; the single-business (PHP-parity) menu is unchanged
+  if (currentTenant() && sections.Setup) sections.Setup = sections.Setup.flatMap((it) => (it[0] === 'Users & Roles' ? [it, ['Manage Roles', 'fa-id-badge', 'modules/admin/roles.php', 'users.manage'] as typeof it] : [it]));
+  const nav = Object.entries(sections).map(([section, items]) => {
     const visible = items.filter(([, , url, perm]) =>
       (perm === null || ctx.can(perm))
       && (url !== 'modules/audit/index.php' || AUDIT_ROLES.includes(ctx.roleName()))
