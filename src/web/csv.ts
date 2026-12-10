@@ -66,7 +66,9 @@ export function fgetcsvAll(text: string): (string | null)[][] {
 /** fputcsv(): a field is enclosed when it contains , " \ space tab CR LF; quotes doubled; records end in "\n". */
 export function fputcsv(fields: unknown[]): string {
   return fields.map((f) => {
-    const s = f === null || f === undefined ? '' : f === true ? '1' : f === false ? '' : String(f);
+    let s = f === null || f === undefined ? '' : f === true ? '1' : f === false ? '' : String(f);
+    // Deliberate hardening vs PHP: a text cell starting with = + - @ (or tab/CR) would run as a formula when opened in Excel/Sheets; plain numbers are left alone.
+    if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?\d[\d.]*$/.test(s)) s = "'" + s;
     return /[,"\\ \t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }).join(',') + '\n';
 }

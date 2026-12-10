@@ -3,3 +3,10 @@ dist
 .env
 *.log
 uploads
+*-backups/
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+hostinger.env

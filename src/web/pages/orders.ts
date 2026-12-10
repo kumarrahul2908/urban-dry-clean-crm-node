@@ -1,3 +1,4 @@
+import { otherStoreOrder, orderHiddenFromStore } from '../../auth/stores.js';
 import type { FastifyInstance } from 'fastify';
 import { code128Svg } from '../../lib/barcodeCode128.js';
 import { phpEmpty, phpRound } from '../../lib/php.js';
@@ -36,7 +37,7 @@ export function registerOrderPages(app: FastifyInstance) {
     const search = clean(q.q), statusFilter = int(q.status_id), dateFrom = clean(q.from), dateTo = clean(q.to);
     // From/To filter whichever date column date_mode picks (order_date, the original behaviour, or due_date)
     const dateMode = q.date_mode === 'due_date' ? 'due_date' : 'order_date';
-    const page = Math.max(1, int(q.page) || 1);
+    const page = Math.min(1_000_000, Math.max(1, int(q.page) || 1));
     // rows per page: user-chosen from a fixed set, never an arbitrary client-supplied LIMIT
     const allowedPerPage = [20, 50, 100, 200];
     const requestedPerPage = int(q.per_page ?? 20);
@@ -48,11 +49,10 @@ export function registerOrderPages(app: FastifyInstance) {
     if (statusFilter) { where += ' AND o.status_id = ?'; params.push(statusFilter); }
     if (dateFrom !== '') { where += ` AND DATE(o.${dateMode}) >= ?`; params.push(dateFrom); }
     if (dateTo !== '') { where += ` AND DATE(o.${dateMode}) <= ?`; params.push(dateTo); }
-    // with the `orders_scope_to_store` setting on (new SaaS businesses) a store-bound login lists only its own store's orders; an exact order/invoice number still finds any store's order. Floating logins (owner) see all.
+    // with the `orders_scope_to_store` setting on (new SaaS businesses) a store-bound login sees only its own store's orders (list, view, photos). Floating logins (owner) see all.
     const fixedStore = ctx.fixedStoreId();
     if (fixedStore !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1') {
-      if (search === '') { where += ' AND o.store_id = ?'; params.push(fixedStore); }
-      else { where += ' AND (o.store_id = ? OR o.order_number = ? OR o.short_order_code = ? OR o.invoice_number = ?)'; params.push(fixedStore, search, search, search); }
+      where += ' AND o.store_id = ?'; params.push(fixedStore);
     }
     const total = int((await db.query<Row>(`SELECT COUNT(*) AS n FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${where}`, params))[0]!.n);
     // sum across EVERY matching order (not just the current page), same WHERE as the count above
@@ -354,7 +354,7 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
        FROM orders o JOIN customers c ON c.id = o.customer_id JOIN order_statuses os ON os.id = o.status_id
        LEFT JOIN urgent_levels ul ON ul.id = o.urgent_level_id LEFT JOIN price_lists pl ON pl.id = o.price_list_id
        LEFT JOIN users u1 ON u1.id = o.created_by LEFT JOIN users u2 ON u2.id = o.cancelled_by WHERE o.id = ?`, [id]))[0];
-    if (!order) return notFound(ctx);
+    if (!order || await orderHiddenFromStore(db, ctx.fixedStoreId(), Number(order.store_id))) return notFound(ctx);
     const money = await ctx.loadMoney();
     const weightMode = order.order_mode === 'weight';
     let items: Row[];
@@ -803,6 +803,7 @@ document.addEventListener('click', function (ev) {
     const id = int((req.query as Record<string, unknown>).id);
     const order = (await db.query<Row>('SELECT * FROM orders WHERE id = ?', [id]))[0];
     if (!order) return notFound(ctx);
+    if (otherStoreOrder(ctx.fixedStoreId(), Number(order.store_id))) return storeDenied(ctx, 'edit this order');
     if (!(await orders.isEditable(order as { status_id: number }))) {
       ctx.flashSet('danger', 'This order can no longer be edited — processing has begun.');
       return new WebRedirect(`modules/orders/view.php?id=${id}`);
@@ -1483,6 +1484,8 @@ ${raw(invoiceScriptPdf(String(order.invoice_number ?? '').replace(/[^A-Za-z0-9_-
       if (req.method !== 'POST' || !p || typeof p !== 'object' || Array.isArray(p)) return json({ success: false, errors: ['Invalid request payload.'] }, 400);
       const token = (p as Record<string, unknown>).csrf_token;
       if (!ctx.data.csrf_token || typeof token !== 'string' || token !== ctx.data.csrf_token) return json({ success: false, errors: ['Invalid or expired security token.'] }, 419);
+      const target = (await db.query<Row>('SELECT store_id FROM orders WHERE id = ?', [int((p as Record<string, unknown>).order_id)]))[0];
+      if (target && otherStoreOrder(ctx.fixedStoreId(), Number(target.store_id))) return json({ success: false, errors: ["You are not authorized to change this order's store."] }, 403);
       const result = await run(ctx, p as Record<string, unknown>);
       if (name === 'add_item' || name === 'remove_item') queueTagsNotice(ctx, result);
       return json(result, result.success ? 200 : 422);

@@ -38,12 +38,16 @@ export function createMultiTenant(env: Env, options: BuildOptions = {}): MultiTe
           if (req.url.startsWith('/console') || req.url === '/health') { done(); return; }
           reply.code(404).type('text/plain').send('Not found.'); return;
         }
+        // match on the DECODED path: /%63onsole/login and /%73ignup are the same routes as /console/login and /signup
+        let urlPath = req.url.split('?')[0]!;
+        try { urlPath = decodeURIComponent(urlPath); } catch { /* keep raw */ }
+        urlPath = urlPath.replace(/\/{2,}/g, '/').toLowerCase();
         if (root && host === root) { // the marketing/signup host belongs to no business
-          if (req.url === '/signup' || req.url.startsWith('/signup?') || req.url === '/health') { done(); return; }
+          if (urlPath === '/signup' || urlPath === '/health') { done(); return; }
           reply.code(404).type('text/plain').send('Not found.'); return;
         }
         // the public signup and operator console belong to their own hosts only — never reachable on a business's host
-        if (/^\/(signup|console)(\/|\?|$)/.test(req.url)) { reply.code(404).type('text/plain').send('Not found.'); return; }
+        if (/^\/(signup|console)(\/|$)/.test(urlPath)) { reply.code(404).type('text/plain').send('Not found.'); return; }
         registry.resolveHost(req.hostname).then(async (row) => {
           if (!row || row.status === 'cancelled') { reply.code(404).type('text/plain').send('Unknown business.'); return; }
           if (row.status === 'suspended') { reply.code(402).type('text/html; charset=utf-8').send('<h2>Account suspended</h2><p>Please contact support to reactivate this account.</p>'); return; }

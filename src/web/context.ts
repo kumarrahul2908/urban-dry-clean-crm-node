@@ -47,7 +47,7 @@ export class WebCtx {
     return (a) => this.money(a);
   }
   /** format_currency() */
-  money(amount: unknown): string { return `${this.symbol ?? 'Rs.'} ${numberFormat2(parseFloat(String(amount ?? '')) || 0)}`; }
+  money(amount: unknown): string { return `${(this.symbol ?? 'Rs.').replace(/[<>"'&]/g, '')} ${numberFormat2(parseFloat(String(amount ?? '')) || 0)}`; }
   /** format_date() / format_datetime() in APP_TIMEZONE */
   date(v: unknown, fmt?: string): string { return formatDate(v, this.svc.env.APP_TIMEZONE, fmt); }
   datetime(v: unknown, fmt?: string): string { return formatDatetime(v, this.svc.env.APP_TIMEZONE, fmt); }
@@ -139,8 +139,15 @@ export function webPage(app: FastifyInstance, paths: string | string[], opts: Pa
     let data: SessionData | null = sid ? await store.load(sid) : null;
     if (!data) { sid = null; data = {}; }
     const ctx = new WebCtx(svc, req, sid, data);
-    if (req.isMultipart()) await ctx.readMultipart();
     const lifetime = svc.env.SESSION_LIFETIME_MINUTES * 60;
+    store.maybePurge(lifetime);
+
+    // Deliberate fix vs PHP: a deactivated/removed user, or one whose role or store changed, loses the open session at once
+    // (the session otherwise keeps the permission snapshot taken at login for its whole lifetime).
+    if (ctx.isLoggedIn() && ctx.data.user) {
+      const u = (await svc.db.query<{ is_active: number; role_id: number; store_id: number | null }>('SELECT is_active, role_id, store_id FROM users WHERE id = ?', [ctx.data.user.id]))[0];
+      if (!u || !Number(u.is_active) || Number(u.role_id) !== Number(ctx.data.user.role_id) || (u.store_id === null ? null : Number(u.store_id)) !== (ctx.data.user.store_id === null ? null : Number(ctx.data.user.store_id))) ctx.logout();
+    }
 
     let result: WebResult;
     if (ctx.isLoggedIn() && ctx.data.last_activity !== undefined && ctx.now - ctx.data.last_activity > lifetime) {
@@ -150,7 +157,11 @@ export function webPage(app: FastifyInstance, paths: string | string[], opts: Pa
       if (ctx.isLoggedIn()) { ctx.data.last_activity = ctx.now; ctx.dirty = true; }
       if (opts.auth !== 'public' && !ctx.isLoggedIn()) result = new WebRedirect(ctx.baseUrl('modules/auth/login.php'));
       else if (opts.auth !== 'public' && opts.auth !== 'login' && !ctx.can(opts.auth)) result = forbiddenPage(ctx);
-      else result = await handler(ctx, req, reply);
+      else {
+        // Deliberate hardening: the (up to 200 x UPLOAD_MAX_MB) body is buffered only for a logged-in user who passed the page's permission check.
+        if (req.isMultipart() && opts.auth !== 'public') await ctx.readMultipart();
+        result = await handler(ctx, req, reply);
+      }
     }
 
     // persist session + cookie

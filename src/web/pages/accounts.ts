@@ -1,3 +1,4 @@
+import { getSetting } from '../../services/settings.js';
 import type { FastifyInstance } from 'fastify';
 import { isNumeric, phpEmpty, phpRound } from '../../lib/php.js';
 import { EXPENSE_TYPES, type EntryType } from '../../services/expenseService.js';
@@ -265,6 +266,8 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
     if (staffFilter) { fw += ' AND p.created_by = ?'; fp.push(staffFilter); }
     if (orderSearch !== '') { fw += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; fp.push(`%${orderSearch}%`, `%${orderSearch}%`); }
     if (customerSearch !== '') { fw += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; fp.push(`%${customerSearch}%`, `%${customerSearch}%`); }
+    const scopedStore = ctx.fixedStoreId() !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1' ? ctx.fixedStoreId() : null;
+    if (scopedStore !== null) { fw += ' AND o.store_id = ?'; fp.push(scopedStore); }
     const byType = (refund: boolean) => db.query<Row>(
       `SELECT pt.type_name, COALESCE(SUM(ptx.amount),0) AS total FROM payment_transactions ptx
        JOIN payments p ON p.id = ptx.payment_id JOIN payment_types pt ON pt.id = ptx.payment_type_id JOIN customers c ON c.id = p.customer_id LEFT JOIN orders o ON o.id = p.order_id
@@ -276,7 +279,7 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
     const advanceReceived = phpRound(flt((await db.query<Row>("SELECT COALESCE(SUM(credit),0) AS s FROM wallet_transactions WHERE DATE(created_at) = ? AND txn_type = 'Deposit'", [date]))[0]!.s), 2);
     const oc = (await db.query<Row>(
       `SELECT SUM(due_amount <= 0.01) AS paid_count, SUM(due_amount > 0.01 AND paid_amount > 0.01) AS partial_count,
-       SUM(due_amount > 0.01 AND paid_amount <= 0.01) AS unpaid_count, COALESCE(SUM(due_amount), 0) AS total_outstanding FROM accounts_receivable WHERE status = 'Open'`))[0]!;
+       SUM(due_amount > 0.01 AND paid_amount <= 0.01) AS unpaid_count, COALESCE(SUM(due_amount), 0) AS total_outstanding FROM accounts_receivable WHERE status = 'Open'${scopedStore !== null ? ' AND order_id IN (SELECT id FROM orders WHERE store_id = ?)' : ''}`, scopedStore !== null ? [scopedStore] : []))[0]!;
     const paymentTypes = await db.query<Row>('SELECT id, type_name FROM payment_types ORDER BY sort_order');
     const staff = await db.query<Row>('SELECT DISTINCT u.id, u.full_name FROM payments p JOIN users u ON u.id = p.created_by ORDER BY u.full_name');
     const details = await db.query<Row>(
@@ -391,6 +394,9 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
     const params: unknown[] = [];
     if (customerSearch !== '') { where += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; params.push(`%${customerSearch}%`, `%${customerSearch}%`); }
     if (orderSearch !== '') { where += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; params.push(`%${orderSearch}%`, `%${orderSearch}%`); }
+    // store-bound logins see only their own store's money when the business scopes orders to the store (new SaaS businesses)
+    const scopedStore = ctx.fixedStoreId() !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1' ? ctx.fixedStoreId() : null;
+    if (scopedStore !== null) { where += ' AND o.store_id = ?'; params.push(scopedStore); }
     if (dueDate !== '') { where += ' AND ar.due_date = ?'; params.push(dueDate); }
     if (minAmount !== '' && isNumeric(minAmount)) { where += ' AND ar.due_amount >= ?'; params.push(flt(minAmount)); }
     const ageingCase = `

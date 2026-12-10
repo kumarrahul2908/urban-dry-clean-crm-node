@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Env } from '../config/env.js';
@@ -36,15 +36,24 @@ const HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
  * Creates a ready-to-use business: its own database + DB user, schema and reference data cloned from a template database,
  * default store, first Super Admin, then registers it in the control DB. Any failure drops what was created.
  */
+/** MariaDB user names are capped at 32 chars. A plain cut made two long slugs with the same first 28 chars share one DB user (the second signup then reset the first one's password and was granted its database) - long names get a hash suffix instead. */
+export function dbUserFor(slug: string): string {
+  const base = `udc_${slug.replace(/-/g, '_')}`;
+  if (base.length <= 32) return base;
+  return `${base.slice(0, 23)}_${createHash('sha256').update(slug).digest('hex').slice(0, 8)}`;
+}
+
 export async function provisionTenant(env: Env, registry: TenantRegistry, input: ProvisionInput): Promise<ProvisionResult> {
   if (!SLUG.test(input.slug)) throw new Error('slug: 3-30 chars, a-z 0-9 and "-"');
+  // `<slug>-backups` is where database dumps of business <slug> are written (next to its uploads folder): nobody may register that name
+  if (/(^|-)backups$/.test(input.slug)) throw new Error('slug: "backups" is reserved');
   const host = input.host.toLowerCase();
   if (!HOST.test(host)) throw new Error('invalid host name');
   if (!input.admin.passwordHash && (input.admin.password ?? '').length < 8) throw new Error('admin password must be at least 8 characters');
   if ((await registry.control.query('SELECT id FROM tenants WHERE slug = ?', [input.slug])).length) throw new Error(`slug "${input.slug}" already exists`);
   if ((await registry.control.query('SELECT hostname FROM tenant_domains WHERE hostname = ?', [host])).length) throw new Error(`host "${host}" already registered`);
 
-  const dbName = `udc_t_${input.slug.replace(/-/g, '_')}`, dbUser = `udc_${input.slug.replace(/-/g, '_')}`.slice(0, 32);
+  const dbName = `udc_t_${input.slug.replace(/-/g, '_')}`, dbUser = dbUserFor(input.slug);
   const dbPass = randomBytes(18).toString('base64url'), secret = randomBytes(32).toString('hex');
   const adm = createPool(adminEnv(env));
   const a = adm.db;

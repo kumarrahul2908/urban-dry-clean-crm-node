@@ -1,6 +1,5 @@
 import type { Db } from '../db/pool.js';
 import { verifyPassword } from '../lib/password.js';
-import { parseUtcDatetime } from '../lib/time.js';
 import type { LoginRateLimiter } from './loginRateLimiter.js';
 
 export interface UserRow {
@@ -15,6 +14,8 @@ export interface UserRow {
   is_active: number;
   failed_login_count: number;
   locked_until: string | null;
+  /** seconds until locked_until, computed by the database (its session time zone is IST) */
+  lock_secs?: number | null;
 }
 
 export type VerifyResult =
@@ -28,6 +29,9 @@ export interface AuthOptions {
 
 /** Roles that manage deliveries (Auth::DELIVERY_MANAGER_ROLES in PHP). */
 export const DELIVERY_MANAGER_ROLES = ['Super Admin', 'Admin', 'Store Manager', 'Delivery Manager'];
+
+/** Valid bcrypt hash of a random string; only used to burn the same CPU time for unknown usernames. */
+const DUMMY_HASH = '$2a$10$tVS6cL3VzfDmOwb/tPtNFOJGz3Jk9oKQ3spomCbe0rPmHQBzalFqO';
 
 export class AuthService {
   constructor(
@@ -51,22 +55,27 @@ export class AuthService {
     }
 
     const rows = await this.db.query<UserRow>(
-      `SELECT u.*, r.role_name FROM users u JOIN roles r ON r.id = u.role_id
+      `SELECT u.*, r.role_name, TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS lock_secs FROM users u JOIN roles r ON r.id = u.role_id
        WHERE u.username = ? OR u.email = ? LIMIT 1`,
       [username, username],
     );
     const user = rows[0];
     if (!user) {
+      // equalise timing with a real bcrypt check so unknown usernames cannot be told apart by response time
+      await verifyPassword(password, DUMMY_HASH);
       await this.limiter.recordFailure(ip);
       return fail('Invalid username or password.');
     }
 
-    if (user.locked_until && parseUtcDatetime(user.locked_until) > this.now()) {
-      const mins = Math.ceil((parseUtcDatetime(user.locked_until) - this.now()) / 60000);
+    // locked_until is written by SQL NOW() in the connection's (IST) time zone, so compare it in SQL - parsing it as UTC made a 15-minute lock last 345 minutes
+    if (user.locked_until && Number(user.lock_secs) > 0) {
+      const mins = Math.ceil(Number(user.lock_secs) / 60);
       return fail(`Account locked. Try again in ${mins} minute(s).`);
     }
 
     if (!user.is_active) {
+      // only someone who knows the password learns the account is deactivated; everyone else gets the generic message
+      if (!(await verifyPassword(password, user.password_hash))) { await this.limiter.recordFailure(ip); return fail('Invalid username or password.'); }
       return fail('Your account is deactivated. Contact administrator.');
     }
 

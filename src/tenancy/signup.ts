@@ -17,7 +17,7 @@ export function validateSignup(f: SignupForm): string[] {
   if (!/^\+?[0-9]{10,15}$/.test(f.mobile)) e.push('Enter a valid mobile number (10–15 digits).');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email) || f.email.length > 150) e.push('Enter a valid email address.');
   if (!/^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/.test(f.slug)) e.push('Web address: 3–30 letters/digits/hyphens, starting and ending with a letter or digit.');
-  else if (RESERVED.has(f.slug)) e.push('That web address is reserved — please choose another.');
+  else if (RESERVED.has(f.slug) || /(^|-)backups$/.test(f.slug)) e.push('That web address is reserved — please choose another.');
   if (f.password.length < 8) e.push('Password must be at least 8 characters.');
   if (f.password !== f.password2) e.push('Passwords do not match.');
   return e;

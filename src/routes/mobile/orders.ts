@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { canActAsStoreForOrder, canEditOrderOfStore, resolveAuthorizedStoreId } from '../../auth/stores.js';
+import { canActAsStoreForOrder, canEditOrderOfStore, orderHiddenFromStore, resolveAuthorizedStoreId } from '../../auth/stores.js';
 import type { UserContext } from '../../auth/apiAuth.js';
 import { ApiError, num, ok } from '../../lib/http.js';
 import { isNumeric, phpEmpty, round2, toFloat, toInt } from '../../lib/php.js';
@@ -130,9 +130,8 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
   /** With the `orders_scope_to_store` setting on (new SaaS businesses), a store-bound login only lists its own store's orders; an exact order/invoice number still finds any store's order (cross-store pickups, returns). Floating logins (owner) see all. */
   const storeScope = async (ctx: { store_id: number | null }, search: string, params: unknown[]): Promise<string> => {
     if (ctx.store_id === null || (await getSetting(db, 'orders_scope_to_store', '0')) !== '1') return '';
-    if (search === '') { params.push(ctx.store_id); return ' AND o.store_id = ?'; }
-    params.push(ctx.store_id, search, search, search);
-    return ' AND (o.store_id = ? OR o.order_number = ? OR o.short_order_code = ? OR o.invoice_number = ?)';
+    params.push(ctx.store_id);
+    return ' AND o.store_id = ?';
   };
 
   route('GET', 'orders_list', async (req) => {
@@ -210,6 +209,7 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
       [id],
     );
     if (!order) throw new ApiError('not_found', 'Order not found.', 404);
+    if (order && (await orderHiddenFromStore(db, ctx.store_id, Number(order.store_id)))) throw new ApiError('not_found', 'Order not found.', 404);
     order.order_number = order.short_order_code ?? order.order_number;
 
     let items: Raw[] = [];
