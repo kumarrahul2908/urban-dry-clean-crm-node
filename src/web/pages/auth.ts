@@ -196,7 +196,7 @@ ${smallHead(ctx, 'Reset Password')}
       if (bytes(n1) < 8) message = 'New password must be at least 8 characters.';
       else if (n1 !== n2) message = 'New passwords do not match.';
       else {
-        const r = await changePassword(ctx.svc, ctx.data.user_id!, current, n1, req.ip);
+        const r = await changePassword(ctx.svc, ctx.data.user_id!, current, n1, req.ip, ctx.sid);
         message = r.message;
         success = r.success;
       }

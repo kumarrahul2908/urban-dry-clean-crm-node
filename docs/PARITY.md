@@ -190,3 +190,6 @@ Three Node-side fixes above change behaviour the real PHP still has, so the PHP-
 * **Laundry rate** (`createLaundryOrder` resolves the rate from the price list): the laundry cases in `parity.test.ts` / `endpoint-parity.test.ts` send the configured rate (61.37), otherwise PHP would price from the client's number and Node from the price list.
 * **`rate_override` needs `manual_override`**: the weight-lines case sends `manual_override: true` with its override, so both go through the authorised override path.
 * **`workshop_status` on Laundry rows of `workshop_queue`**: Node adds it, PHP never had it; the key is ignored on those rows only (piece rows are still compared).
+
+## Security hardening (deliberate divergences from PHP)
+See `docs/SECURITY-REVIEW-2026-12.md`: only a Super Admin can assign/edit Super Admin accounts; store-bound logins cannot change other stores' orders; sessions end when a user is deactivated or changes role/store/password; multipart parsed after auth; CSV formula neutralising; account locks use the DB clock. PHP has the same weaknesses.

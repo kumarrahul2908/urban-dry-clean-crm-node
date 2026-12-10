@@ -1,3 +1,4 @@
+import { otherStoreOrder, orderHiddenFromStore } from '../../auth/stores.js';
 import type { FastifyInstance } from 'fastify';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
@@ -70,6 +71,8 @@ export function registerApiMisc(app: FastifyInstance) {
   webPage(app, '/api/order_photo_list', { auth: 'orders.edit', methods: ['GET'] }, async (ctx, req) => {
     const orderId = toInt((req.query as Record<string, unknown>).order_id);
     if (!orderId) return json({ success: false, error: 'A valid order_id is required.' }, 422);
+    const ord = (await db.query<Row>('SELECT store_id FROM orders WHERE id = ?', [orderId]))[0];
+    if (ord && await orderHiddenFromStore(db, ctx.fixedStoreId(), Number(ord.store_id))) return json({ success: false, error: 'Order not found.' }, 404);
     const rows = await db.query<Row>('SELECT id, order_item_id, file_path, caption, created_at FROM order_photos WHERE order_id = ? ORDER BY created_at DESC', [orderId]);
     return json({ success: true, photos: rows.map((r) => ({ id: Number(r.id), order_item_id: r.order_item_id !== null ? Number(r.order_item_id) : null, url: ctx.baseUrl('uploads/order_photos/' + r.file_path), caption: r.caption, created_at: r.created_at })) });
   });
@@ -95,7 +98,9 @@ export function registerApiMisc(app: FastifyInstance) {
     const caption = clean(p.caption);
     if (Array.from(caption).length > 255) return json({ success: false, error: 'Caption is too long.' }, 422);
     if (!orderId) return json({ success: false, error: 'A valid order_id is required.' }, 422);
-    if (!(await db.query('SELECT id FROM orders WHERE id = ?', [orderId])).length) return json({ success: false, error: 'Order not found.' }, 404);
+    const ordRow = (await db.query<Row>('SELECT store_id FROM orders WHERE id = ?', [orderId]))[0];
+    if (!ordRow) return json({ success: false, error: 'Order not found.' }, 404);
+    if (otherStoreOrder(ctx.fixedStoreId(), Number(ordRow.store_id))) return json({ success: false, error: "You can only upload photos for orders of your own store." }, 403);
     if (orderItemId && !(await db.query('SELECT id FROM order_items WHERE id = ? AND order_id = ?', [orderItemId, orderId])).length) return json({ success: false, error: 'That garment does not belong to this order.' }, 422);
     const file = ctx.files.image;
     if (!file) return json({ success: false, error: 'No photo was received.' }, 422);
