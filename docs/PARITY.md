@@ -191,5 +191,17 @@ Three Node-side fixes above change behaviour the real PHP still has, so the PHP-
 * **`rate_override` needs `manual_override`**: the weight-lines case sends `manual_override: true` with its override, so both go through the authorised override path.
 * **`workshop_status` on Laundry rows of `workshop_queue`**: Node adds it, PHP never had it; the key is ignored on those rows only (piece rows are still compared).
 
+### Dec 2026 port (PHP commits `1f69035..7ad4c8e`)
+* Round-figure money everywhere (`numberFormat0`, `moneyRound`, `rate`) incl. invoice/challan PDFs; dashboard drill-down + overdue garments PDF; Leads; payment screenshots; payment-mode edit; Own Use / Staff exclusions; customer defaults.
+* **Back-date** (Admin/Owner only, never future): POS, laundry, payments, mark-delivered, due list (`lib/backDate.ts`; web + mobile).
+* **Overpayment → wallet** (`wallet_credited`), delivery boy + notes on delivery, **No Cash Policy** (PDF PNG footer, web invoice, receipt).
+* **Due list**: search (`services/dueSearch.ts`), landscape PDF (`dueListPdf.ts`, web + mobile `due_list_pdf`), order-wise / customer **Due Reminder** (QR template, `dueReminderService.ts`).
+* **Bulk WhatsApp**: due segments (15 days / 30+ days), `{{due_amount}}` / `{{order_numbers}}`, hand-picked `exclude_ids`, preview; the WhatsApp preference is ignored (every customer with a mobile receives it).
+* **Customer returns**: partial quantity + "Unprocessed" outcome.
+* `MiniFpdf`: landscape, PNG images, `pageNo()`.
+
+### Deliberate differences (added Dec 2026)
+* PHP HEAD `modules/dashboard/index.php`: `$dueToday` / `$dueTomorrow` are first integer counts (`DashboardDrill::dueOrderCount`) and then overwritten (~line 169) by row arrays from `dash_due_orders`; the Due Today / Due Tomorrow cards then pass an array to `e(?string)` → fatal `TypeError` on PHP 8.3 (prints "Array" on PHP 7). Node shows the intended counts. `scripts/make-php-parity-app.sh` patches the PHP copy (`count(...)`) so the parity test can compare.
+
 ## Security hardening (deliberate divergences from PHP)
 See `docs/SECURITY-REVIEW-2026-12.md`: only a Super Admin can assign/edit Super Admin accounts; store-bound logins cannot change other stores' orders; sessions end when a user is deactivated or changes role/store/password; multipart parsed after auth; CSV formula neutralising; account locks use the DB clock. PHP has the same weaknesses.
