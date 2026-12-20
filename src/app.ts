@@ -28,6 +28,8 @@ import { ReturnService } from './services/returnService.js';
 import { FirebaseService } from './services/firebaseService.js';
 import { ChallanPdfService } from './services/challanPdf.js';
 import { PaymentModeService } from './services/paymentModeService.js';
+import { DueReminderService } from './services/dueReminderService.js';
+import { DueListPdfService } from './services/dueListPdf.js';
 import { WorkshopBillPdfService } from './services/workshopBillPdf.js';
 import { QcService } from './services/qcService.js';
 import { ExpenseService } from './services/expenseService.js';
@@ -84,6 +86,8 @@ export interface Services {
   workshopInvoice: WorkshopInvoice;
   returns: ReturnService;
   paymentMode: PaymentModeService;
+  dueReminder: DueReminderService;
+  dueListPdf: DueListPdfService;
   firebase: FirebaseService;
   challanPdf: ChallanPdfService;
   workshopBillPdf: WorkshopBillPdfService;
@@ -156,6 +160,8 @@ export function buildServices(env: Env, db: Db, options: BuildOptions = {}): Ser
     workshopInvoice: new WorkshopInvoice(db, audit, workshop, env.APP_TIMEZONE),
     returns: new ReturnService(db, audit, notifications, storage),
     paymentMode: new PaymentModeService(db, audit),
+    dueReminder: new DueReminderService(db, whatsapp, env.APP_TIMEZONE),
+    dueListPdf: new DueListPdfService(db, env.APP_NAME, env.APP_TIMEZONE),
     firebase: new FirebaseService(db, crypto),
     challanPdf,
     workshopBillPdf,

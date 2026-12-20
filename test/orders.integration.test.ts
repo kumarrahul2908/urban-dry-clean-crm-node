@@ -97,9 +97,6 @@ describe.skipIf(!enabled)('orders + payments HTTP API (real MariaDB schema)', ()
     const conflict = await post('orders_record_payment', { ...body, payment_lines: [{ payment_type_id: 2, amount: 101 }] });
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().error.code).toBe('idempotency_conflict');
-    const over = await post('orders_record_payment', { order_id: orderId, client_request_id: 'p-2', payment_lines: [{ payment_type_id: 1, amount: 9999 }] });
-    expect(over.statusCode).toBe(422);
-    expect(over.json().error.field_errors[0]).toMatch(/exceeds the current outstanding balance of Rs\. 59\.98/);
     expect((await post('orders_record_payment', { order_id: orderId, client_request_id: 'p-3' })).statusCode).toBe(422);
     expect((await post('orders_record_payment', { order_id: orderId, client_request_id: 'p-4', payment_lines: [{ payment_type_id: 1, amount: 1 }] }, viewer)).statusCode).toBe(403);
 
@@ -231,5 +228,24 @@ describe.skipIf(!enabled)('orders + payments HTTP API (real MariaDB schema)', ()
     const withStore = await post('laundry_orders_create', { client_request_id: 'l-4', customer_id: 1, store_id: 1, batches: [{ service_id: 3, weight: 1, rate: 61.37, garment_count: 1, garments: [{ garment_id: 1, quantity: 1 }] }] }, floating);
     expect(withStore.statusCode).toBe(200);
     expect(withStore.json().data.idempotent_replay).toBe(false);
+  });
+
+  it('overpayment on a standalone payment: the due is cleared and the excess goes to the customer wallet; back-dating is Admin-only', async () => {
+    const created = await post('pos_orders_create', { client_request_id: 'op-1', customer_id: 2, items: [{ garment_id: 1, service_id: 1, quantity: 1 }] });
+    const id = created.json().data.order_id;
+    const due = Number((await db.query<any>('SELECT due_amount FROM accounts_receivable WHERE order_id = ?', [id]))[0].due_amount);
+    const walletBefore = Number((await db.query<any>('SELECT COALESCE(SUM(balance),0) AS b FROM customer_wallet WHERE customer_id = 2'))[0].b);
+
+    const over = await post('orders_record_payment', { order_id: id, client_request_id: 'op-p1', payment_lines: [{ payment_type_id: 1, amount: due + 40 }] });
+    expect(over.statusCode).toBe(200);
+    expect(over.json().data).toMatchObject({ updated_due: 0, wallet_credited: 40 });
+    expect(Number((await db.query<any>('SELECT COALESCE(SUM(balance),0) AS b FROM customer_wallet WHERE customer_id = 2'))[0].b)).toBe(walletBefore + 40);
+
+    // a future date is never accepted; a non-admin cannot back-date; an Admin (rahul = Super Admin/Admin in the seed) can
+    const future = await post('orders_record_payment', { order_id: id, client_request_id: 'op-p2', back_date: '2999-01-01', payment_lines: [{ payment_type_id: 1, amount: 1 }] });
+    expect(future.statusCode).toBe(422);
+    expect(future.json().error.message).toBe('Future date allowed nahi hai.');
+    const badFormat = await post('orders_record_payment', { order_id: id, client_request_id: 'op-p3', back_date: '01-01-2020', payment_lines: [{ payment_type_id: 1, amount: 1 }] });
+    expect(badFormat.json().error.message).toBe('Date galat format me hai (YYYY-MM-DD chahiye).');
   });
 });

@@ -9,7 +9,7 @@ const intOf = (v: unknown) => { const n = parseInt(String(v ?? ''), 10); return 
 
 /** Ports of the mobile endpoints added 23 Nov – 10 Dec 2026: leads_*, lead_*, payment_screenshot*. */
 export async function registerMobileDec2026Routes(app: FastifyInstance) {
-  const { db, env, paymentMode } = app.services;
+  const { db, env, paymentMode, dueReminder } = app.services;
   const route = (method: 'GET' | 'POST', name: string, permission: string, handler: (req: FastifyRequest, ctx: Awaited<ReturnType<typeof app.requireToken>>) => Promise<unknown>) => {
     const h = async (req: FastifyRequest) => {
       const ctx = await app.requireToken(req);
@@ -19,6 +19,16 @@ export async function registerMobileDec2026Routes(app: FastifyInstance) {
     app.route({ method, url: `/${name}`, handler: h });
     app.route({ method, url: `/${name}.php`, handler: h });
   };
+
+  // ---- Due reminder (order-wise or customer-wise) -----------------------------------------------------------
+  route('POST', 'whatsapp_send_due_reminder', 'accounts.view', async (req) => {
+    const p = jsonBody(req);
+    const orderId = intOf(p.order_id), customerId = intOf(p.customer_id);
+    if (!orderId && !customerId) throw new ApiError('invalid_request', 'order_id or customer_id is required.', 422);
+    const r = await dueReminder.send(customerId || null, orderId || null);
+    if (!r.success) throw new ApiError(r.code, r.error ?? 'Could not send the reminder.', r.code === 'not_found' ? 404 : r.code === 'send_failed' ? 502 : 422);
+    return ok({ queued: true, duplicate: r.duplicate, order_number: r.order_number, amount: r.amount });
+  });
 
   // ---- Leads --------------------------------------------------------------------------------------------
   route('GET', 'leads_list', 'customers.view', async (req) => {

@@ -294,7 +294,7 @@ export const customerViewStyle = (u: (p: string) => string, j: (v: unknown) => s
 export const customerViewScript = (u: (p: string) => string, j: (v: unknown) => string, h: (v: unknown) => string, a: Record<string, unknown> = {}): string => `<script>
 document.getElementById('sendDueReminderBtn').addEventListener('click', function () {
   const btn = this;
-  const originalText = btn.textContent;
+  const originalText = btn.innerHTML;
   btn.disabled = true; btn.textContent = 'Sending...';
   const formData = new FormData();
   formData.append('customer_id', ${a.id});
@@ -302,15 +302,16 @@ document.getElementById('sendDueReminderBtn').addEventListener('click', function
   fetch('${h(u('api/whatsapp_send_due_reminder.php'))}', { method: 'POST', body: formData })
     .then(r => r.json())
     .then(function (result) {
-      btn.disabled = false; btn.textContent = originalText;
+      btn.disabled = false; btn.innerHTML = originalText;
       if (result.success) {
+        if (!result.duplicate) { const cEl = document.getElementById('dueRemCount'); if (cEl) cEl.textContent = (parseInt(cEl.textContent, 10) + 1) + ' bheje'; }
         alert(result.duplicate ? 'A reminder was already sent today.' : 'Due reminder queued for sending.');
       } else {
         alert('Could not send: ' + (result.error || 'Unknown error.'));
       }
     })
     .catch(function () {
-      btn.disabled = false; btn.textContent = originalText;
+      btn.disabled = false; btn.innerHTML = originalText;
       alert('Could not reach the server. Please try again.');
     });
 });

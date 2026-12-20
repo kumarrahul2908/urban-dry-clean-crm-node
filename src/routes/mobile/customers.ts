@@ -109,7 +109,7 @@ export async function registerMobileCustomerRoutes(app: FastifyInstance) {
     if (!customer) throw new ApiError('not_found', 'Customer not found.', 404);
     const w = await db.query<{ balance: string }>('SELECT balance FROM customer_wallet WHERE customer_id = ?', [id]);
     const [o] = await db.query<{ t: string }>('SELECT COALESCE(SUM(due_amount), 0) AS t FROM accounts_receivable WHERE customer_id = ? AND due_amount >= 1', [id]);
-    return ok({ customer: { ...customer, wallet_balance: w[0] ? w[0].balance : '0.00', outstanding_balance: o!.t } });
+    return ok({ customer: { ...customer, wallet_balance: w[0] ? w[0].balance : '0.00', outstanding_balance: o!.t, due_reminders: await app.services.dueReminder.stats(id) } });
   });
 
   route('GET', 'customers_edit_detail', 'customers.edit', async (req) => {

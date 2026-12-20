@@ -137,10 +137,20 @@ export async function registerMobileWhatsAppChatRoutes(app: FastifyInstance) {
       if (!r.success) throw new ApiError('sync_failed', r.error ?? '', 502);
       return ok({ updated: r.updated, templates: await bulkTemplates() });
     }
+    if (action === 'preview') {
+      const seg = String(raw.segment ?? '');
+      if (!Object.prototype.hasOwnProperty.call(CustomerSegments.available, seg)) throw new ApiError('invalid_request', 'Segment galat hai.', 422);
+      const store = !phpEmpty(raw.store_id) ? toInt(raw.store_id) : null;
+      const recipients = (await new CustomerSegments(db).resolve(seg, store)).map((r) => ({
+        id: Number(r.id), name: String(r.full_name ?? ''), mobile: String(r.mobile ?? ''), due_amount: r.due_amount ?? null, order_numbers: r.order_numbers ?? null,
+      }));
+      return ok({ recipients });
+    }
     if (action === 'send') {
       const store = !phpEmpty(raw.store_id) ? toInt(raw.store_id) : null;
       const ids = Array.isArray(raw.customer_ids) ? raw.customer_ids.map((x: unknown) => toInt(x)) : [];
-      const r = await whatsapp.startBulkCampaign(String(raw.campaign_name ?? ''), toInt(raw.template_id), !phpEmpty(raw.segment) ? String(raw.segment) : null, ids, store, ctx.id);
+      const excl = Array.isArray(raw.exclude_ids) ? raw.exclude_ids.map((x: unknown) => toInt(x)) : [];
+      const r = await whatsapp.startBulkCampaign(String(raw.campaign_name ?? ''), toInt(raw.template_id), !phpEmpty(raw.segment) ? String(raw.segment) : null, ids, store, ctx.id, excl);
       if (!r.success) throw new ApiError('send_failed', r.error ?? '', 422);
       return ok({ queued: r.queued, skipped: r.skipped, no_optin: r.no_optin });
     }

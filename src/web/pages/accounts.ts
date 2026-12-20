@@ -1,4 +1,5 @@
 import { getSetting } from '../../services/settings.js';
+import { dueSearchClause } from '../../services/dueSearch.js';
 import type { FastifyInstance } from 'fastify';
 import { isNumeric, phpEmpty, phpRound } from '../../lib/php.js';
 import { EXPENSE_TYPES, type EntryType } from '../../services/expenseService.js';
@@ -396,11 +397,12 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
   // ---- Receivables / outstanding ---------------------------------------------------------------
   webPage(app, '/modules/accounts/outstanding', { auth: 'accounts.view' }, async (ctx, req) => {
     const q = req.query as Record<string, unknown>;
-    const customerSearch = clean(q.customer), orderSearch = clean(q.order), dueDate = clean(q.due_date), ageingBucket = clean(q.ageing), minAmount = clean(q.min_amount);
+    const customerSearch = clean(q.customer), orderSearch = clean(q.order), dueDate = clean(q.due_date), ageingBucket = clean(q.ageing), minAmount = clean(q.min_amount), qSearch = clean(q.q);
     let where = "ar.status = 'Open' AND ar.due_amount >= 1";
     const params: unknown[] = [];
     if (customerSearch !== '') { where += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; params.push(`%${customerSearch}%`, `%${customerSearch}%`); }
     if (orderSearch !== '') { where += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; params.push(`%${orderSearch}%`, `%${orderSearch}%`); }
+    { const [qSql, qParams] = dueSearchClause(qSearch); where += qSql; params.push(...qParams); }
     // store-bound logins see only their own store's money when the business scopes orders to the store (new SaaS businesses)
     const scopedStore = ctx.fixedStoreId() !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1' ? ctx.fixedStoreId() : null;
     if (scopedStore !== null) { where += ' AND o.store_id = ?'; params.push(scopedStore); }
@@ -459,6 +461,7 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
       <p class="fw-bold">Total Outstanding: ${raw(money(grand))} across ${rows.length} order(s)</p>
 
       <form class="row g-2 mb-3" method="GET">
+        <div class="col-md-3"><input type="text" name="q" class="form-control form-control-sm" value="${qSearch}" placeholder="Search: amount / mobile / name / invoice / address"></div>
         <div class="col-md-2"><input type="text" name="customer" class="form-control form-control-sm" value="${customerSearch}" placeholder="Customer/Mobile"></div>
         <div class="col-md-2"><input type="text" name="order" class="form-control form-control-sm" value="${orderSearch}" placeholder="Order Number"></div>
         <div class="col-md-2"><input type="date" name="due_date" class="form-control form-control-sm" value="${dueDate}"></div>
@@ -472,6 +475,7 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
         <div class="col-md-2">
           <button class="btn btn-outline-primary btn-sm">Filter</button>
           ${ctx.can('payments.export') ? html`<a href="?${raw(exportQs)}" class="btn btn-outline-secondary btn-sm">Export</a>` : ''}
+          <a href="${u('modules/orders/due_list_pdf.php?' + httpBuildQuery(Object.fromEntries(Object.entries({ q: String(q.q ?? ''), ageing: ageingBucket }).filter(([, v]) => v !== ''))))}" target="_blank" class="btn btn-danger btn-sm"><i class="fa-solid fa-file-pdf"></i> PDF</a>
         </div>
       </form>
 

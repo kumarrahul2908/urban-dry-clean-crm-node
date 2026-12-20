@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Db } from '../db/pool.js';
 import { todayIn } from '../lib/dates.js';
-import { numberFormat2, phpEmpty, phpRound } from '../lib/php.js';
+import { numberFormat0, numberFormat2, phpEmpty, phpRound } from '../lib/php.js';
 import { cp1252 } from '../pdf/cp1252.js';
 import { MiniFpdf } from '../pdf/miniFpdf.js';
 import { getSetting } from './settings.js';
@@ -84,7 +84,7 @@ export class ChallanPdfService {
       phone: str(await getSetting(this.db, 'phone', '')),
     };
     const symbol = str(await getSetting(this.db, 'currency_symbol', 'Rs.'));
-    const money: Money = (v) => `${symbol} ${numberFormat2(flt(v))}`;
+    const money: Money = (v) => `${symbol} ${numberFormat0(flt(v))}`;
     const today = this.todayLabel();
 
     try {

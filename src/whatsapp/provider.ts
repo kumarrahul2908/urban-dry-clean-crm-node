@@ -15,7 +15,7 @@ export interface WaConfig {
 export interface SendResult { success: boolean; provider_message_id: string | null; error: string | null }
 export interface UploadResult { success: boolean; media_id: string | null; error: string | null }
 export interface TemplateSubmitResult { success: boolean; status: string | null; id?: string | null; error: string | null }
-export interface HeaderDocument { id: string; filename?: string | null }
+export interface HeaderDocument { id: string; filename?: string | null; /** 'image' sends an image header (e.g. the UPI QR); default 'document' (PDFs). */ type?: 'document' | 'image' }
 
 /** Port of WhatsAppProviderInterface — swappable provider, Meta Cloud API is the only implementation. */
 export interface WhatsAppProvider {
@@ -25,7 +25,7 @@ export interface WhatsAppProvider {
   uploadMedia(config: WaConfig, localFilePath: string, mimeType: string): Promise<UploadResult>;
   testConnection(config: WaConfig): Promise<{ success: boolean; error: string | null }>;
   /** DOCUMENT-header template (example PDF uploaded via Meta's Resumable Upload API first) submitted for review. */
-  createDocumentTemplate(config: WaConfig, name: string, language: string, category: string, bodyText: string, bodyExampleValues: string[], sampleFilePath: string, sampleMimeType: string): Promise<TemplateSubmitResult>;
+  createDocumentTemplate(config: WaConfig, name: string, language: string, category: string, bodyText: string, bodyExampleValues: string[], sampleFilePath: string, sampleMimeType: string, headerFormat?: string): Promise<TemplateSubmitResult>;
   /** Text template (optional {{n}} body variables) submitted for Meta review. */
   createTextTemplate(config: WaConfig, name: string, language: string, category: string, bodyText: string, bodyExampleValues: string[]): Promise<TemplateSubmitResult>;
   /** Review status of every template on the account: name -> {status,id,reason}. */
@@ -89,9 +89,12 @@ export class MetaCloudProvider implements WhatsAppProvider {
   sendTemplate(config: WaConfig, to: string, templateName: string, language: string, variables: string[], headerDocument: HeaderDocument | null = null) {
     const components: unknown[] = [];
     if (headerDocument && headerDocument.id) {
-      const document: Record<string, string> = { id: headerDocument.id };
-      if (headerDocument.filename) document.filename = headerDocument.filename; // array_filter drops empties
-      components.push({ type: 'header', parameters: [{ type: 'document', document }] });
+      if (headerDocument.type === 'image') components.push({ type: 'header', parameters: [{ type: 'image', image: { id: headerDocument.id } }] });
+      else {
+        const document: Record<string, string> = { id: headerDocument.id };
+        if (headerDocument.filename) document.filename = headerDocument.filename; // array_filter drops empties
+        components.push({ type: 'header', parameters: [{ type: 'document', document }] });
+      }
     }
     if (variables.length > 0) {
       components.push({ type: 'body', parameters: variables.map((v) => ({ type: 'text', text: String(v) })) });
@@ -137,7 +140,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
   }
 
   // ---- template management (Rahul, 21 Nov 2026) -------------------------------------------------
-  async createDocumentTemplate(config: WaConfig, name: string, language: string, category: string, bodyText: string, bodyExampleValues: string[], sampleFilePath: string, sampleMimeType: string): Promise<TemplateSubmitResult> {
+  async createDocumentTemplate(config: WaConfig, name: string, language: string, category: string, bodyText: string, bodyExampleValues: string[], sampleFilePath: string, sampleMimeType: string, headerFormat = 'DOCUMENT'): Promise<TemplateSubmitResult> {
     const wabaId = config.waba_id ?? '';
     if (wabaId === '') return { success: false, status: null, error: 'No WABA ID configured for this account -- needed for template management (different from the phone_number_id used for sending).' };
     const appId = config.app_id ?? '';
@@ -147,7 +150,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
     const body = {
       name, language, category,
       components: [
-        { type: 'HEADER', format: 'DOCUMENT', example: { header_handle: [up.handle] } },
+        { type: 'HEADER', format: headerFormat, example: { header_handle: [up.handle] } },
         { type: 'BODY', text: bodyText, example: { body_text: [bodyExampleValues] } },
       ],
     };

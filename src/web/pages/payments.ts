@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { isAdminRole, resolveBackDate } from '../../lib/backDate.js';
 import type { FastifyInstance } from 'fastify';
 import { WebText, forbiddenPage, webPage, type WebCtx } from '../context.js';
 import { flt, httpBuildQuery, int, numberFormat } from '../format.js';
@@ -311,6 +312,10 @@ ${canEditMode ? html`
       const store = await resolveStore(ctx);
       if (!store.success) return json({ success: false, errors: [store.error] }, 422);
       const actor = { userId: ctx.data.user_id!, ip: req.ip };
+      delete body.order_date_resolved; // never trust a client-sent resolved date
+      const [bd, bdErr] = resolveBackDate(body.order_date, isAdminRole(ctx.roleName()), ctx.svc.env.APP_TIMEZONE);
+      if (bdErr) return json({ success: false, errors: [bdErr] }, 422);
+      if (bd) body.order_date_resolved = bd;
       const result = laundry
         ? await orders.createLaundryOrder(body, actor, canOverrideDiscount, store.store_id)
         : await orders.createOrder(body, actor, canOverrideDiscount, store.store_id, ctx.can('pos.manual_rate_override'));

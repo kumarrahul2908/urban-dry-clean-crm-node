@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { canActAsStoreForOrder, canEditOrderOfStore, orderHiddenFromStore, resolveAuthorizedStoreId } from '../../auth/stores.js';
 import type { UserContext } from '../../auth/apiAuth.js';
+import { isAdminRole, resolveBackDate } from '../../lib/backDate.js';
 import { ApiError, num, ok } from '../../lib/http.js';
 import { isNumeric, phpEmpty, phpRound, round2, toFloat, toInt } from '../../lib/php.js';
 import { qInt, qStr } from '../../lib/query.js';
@@ -15,7 +16,7 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 /** Ports of the order / payment endpoints under api/mobile/ (+ OrderEditGuard). */
 export async function registerMobileOrderRoutes(app: FastifyInstance) {
-  const { db, orders: orderSvc, wallet } = app.services;
+  const { db, orders: orderSvc, wallet, env } = app.services;
 
   const route = (method: 'GET' | 'POST', name: string, handler: (req: FastifyRequest) => Promise<unknown>) => {
     app.route({ method, url: `/${name}`, handler });
@@ -89,6 +90,10 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
     const store = await resolveAuthorizedStoreId(db, ctx, requested);
     if (!store.success) throw new ApiError('store_required', store.error!, 422, { needs_selection: store.needs_selection });
 
+    delete p.order_date_resolved;
+    const [bd, bdErr] = resolveBackDate(p.order_date, isAdminRole(ctx.role_name), env.APP_TIMEZONE);
+    if (bdErr) throw new ApiError('invalid_request', bdErr, 422);
+    if (bd) p.order_date_resolved = bd;
     const result = await orderSvc.createOrder(p, { userId: ctx.id, ip: req.ip }, canOverrideDiscount, store.store_id!, canManualOverrideRate, clientRequestId);
     if (!result.success) {
       if (result.error_code === 'duplicate_client_request') {
@@ -115,6 +120,10 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
     const requested = p.store_id !== undefined && p.store_id !== null ? toInt(p.store_id) : null;
     const store = await resolveAuthorizedStoreId(db, ctx, requested);
     if (!store.success) throw new ApiError('store_required', store.error!, 422, { needs_selection: store.needs_selection });
+    delete p.order_date_resolved;
+    const [bd, bdErr] = resolveBackDate(p.order_date, isAdminRole(ctx.role_name), env.APP_TIMEZONE);
+    if (bdErr) throw new ApiError('invalid_request', bdErr, 422);
+    if (bd) p.order_date_resolved = bd;
     const result = await orderSvc.createLaundryOrder(p, { userId: ctx.id, ip: req.ip }, canOverrideDiscount, store.store_id!, clientRequestId);
     if (!result.success) {
       if (result.error_code === 'duplicate_client_request') {
@@ -268,6 +277,8 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
       laundry_garments: laundryGarments,
       payments,
       wallet_balance: walletBalance,
+      due_reminders: await app.services.dueReminder.stats(null, id),
+      delivery_info: (await db.query<Raw>('SELECT delivered_by, notes FROM order_delivery_info WHERE order_id = ?', [id]).catch(() => []))[0] ?? null,
     });
   });
 
@@ -378,14 +389,17 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
 
     const lines = normalizeLines(p.payment_lines);
     if (lines.length === 0 && walletAmount <= 0) throw new ApiError('invalid_request', 'At least one payment line or a wallet amount is required.', 422);
-    const canonical = `${orderId}|${lines.map((l) => `${l.payment_type_id}:${fmt2(l.amount)}`).join(',')}|wallet:${fmt2(walletAmount)}`;
+    let canonical = `${orderId}|${lines.map((l) => `${l.payment_type_id}:${fmt2(l.amount)}`).join(',')}|wallet:${fmt2(walletAmount)}`;
+    const [backDt, bdErr] = resolveBackDate(p.back_date, isAdminRole(ctx.role_name), env.APP_TIMEZONE);
+    if (bdErr) throw new ApiError('invalid_request', bdErr, 422);
+    if (backDt) canonical += `|date:${backDt.slice(0, 10)}`;
 
-    const result = await orderSvc.recordPayment(orderId, Number(order.customer_id), lines, walletAmount, { userId: ctx.id, ip: req.ip }, { clientRequestId, requestFingerprint: sha256(canonical) });
+    const result = await orderSvc.recordPayment(orderId, Number(order.customer_id), lines, walletAmount, { userId: ctx.id, ip: req.ip }, { clientRequestId, requestFingerprint: sha256(canonical), paymentDateTime: backDt });
     if (!result.success) {
       if (result.error_code === 'idempotency_conflict') throw new ApiError('idempotency_conflict', result.errors?.[0] ?? 'Idempotency conflict.', 409);
       throw new ApiError('validation_failed', 'Could not record payment.', 422, { field_errors: result.errors });
     }
-    return ok({ payment_id: result.payment_id, payment_number: result.payment_number, updated_due: await currentDue(orderId), idempotent_replay: result.idempotent_replay ?? false });
+    return ok({ payment_id: result.payment_id, payment_number: result.payment_number, updated_due: await currentDue(orderId), wallet_credited: Number(result.wallet_credited ?? 0), idempotent_replay: result.idempotent_replay ?? false });
   });
 
   route('POST', 'orders_record_refund', async (req) => {
@@ -447,7 +461,9 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
     // admin/no-fixed-store identities -- correct for payment collection, wrong here) -- Mark as
     // Delivered is a status change, same breadth as edit/cancel.
     if (!canEditOrderOfStore(ctx, Number(order.store_id))) throw new ApiError('forbidden', "You are not authorized to update this order's store.", 403);
-    const result = await orderSvc.markDelivered(orderId, { userId: ctx.id, ip: req.ip }, []);
+    const [backDt, bdErr] = resolveBackDate(p.back_date, isAdminRole(ctx.role_name), env.APP_TIMEZONE);
+    if (bdErr) throw new ApiError('invalid_request', bdErr, 422);
+    const result = await orderSvc.markDelivered(orderId, { userId: ctx.id, ip: req.ip }, [], backDt, String(p.delivered_by ?? ''), String(p.delivery_notes ?? ''));
     if (!result.success) throw new ApiError('action_failed', (result.errors ?? ['Could not mark the order delivered.']).join(' '), 422);
     return ok({ order_id: orderId, status: 'Delivered' });
   });

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { HELVETICA } from './helveticaMetrics.js';
 
@@ -17,6 +18,35 @@ const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replac
 const TO_UNICODE = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo\n<</Registry (Adobe)\n/Ordering (UCS)\n/Supplement 0\n>> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n6 beginbfrange\n<00> <7F> <0000>\n<86> <87> <2020>\n<91> <92> <2018>\n<93> <94> <201C>\n<96> <97> <2013>\n<A0> <FF> <00A0>\nendbfrange\n19 beginbfchar\n<80> <20AC>\n<82> <201A>\n<83> <0192>\n<84> <201E>\n<85> <2026>\n<88> <02C6>\n<89> <2030>\n<8A> <0160>\n<8B> <2039>\n<8C> <0152>\n<8E> <017D>\n<95> <2022>\n<98> <02DC>\n<99> <2122>\n<9A> <0161>\n<9B> <203A>\n<9C> <0153>\n<9E> <017E>\n<9F> <0178>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend';
 
 interface FontRef { key: string; index: number; widths: number[]; baseFont: string }
+
+interface PngInfo { w: number; h: number; cs: 'DeviceGray' | 'DeviceRGB' | 'Indexed'; bpc: number; dp: string; pal: Buffer; trns: number[] | null; data: Buffer }
+
+/** FPDF::_parsepng(): collects IDAT verbatim (no re-compression); alpha PNGs are not needed by this app. */
+function parsePng(buf: Buffer, file: string): PngInfo {
+  if (buf.subarray(0, 8).toString('latin1') !== '\x89PNG\r\n\x1a\n') throw new Error(`Not a PNG file: ${file}`);
+  const w = buf.readUInt32BE(16), h = buf.readUInt32BE(20), bpc = buf[24]!, ct = buf[25]!;
+  if (bpc > 8) throw new Error(`16-bit depth not supported: ${file}`);
+  if (ct >= 4) throw new Error(`PNG alpha channel not supported: ${file}`);
+  if (buf[28] !== 0) throw new Error(`Interlacing not supported: ${file}`);
+  const cs = ct === 0 ? 'DeviceGray' : ct === 2 ? 'DeviceRGB' : 'Indexed';
+  const dp = `/Predictor 15 /Colors ${cs === 'DeviceRGB' ? 3 : 1} /BitsPerComponent ${bpc} /Columns ${w}`;
+  let pal: Buffer = Buffer.alloc(0), trns: number[] | null = null;
+  const idat: Buffer[] = [];
+  let pos = 33;
+  while (pos + 8 <= buf.length) {
+    const n = buf.readUInt32BE(pos); const type = buf.toString('latin1', pos + 4, pos + 8); const body = buf.subarray(pos + 8, pos + 8 + n);
+    if (type === 'PLTE') pal = Buffer.from(body);
+    else if (type === 'tRNS') {
+      if (ct === 0) trns = [body[1]!];
+      else if (ct === 2) trns = [body[1]!, body[3]!, body[5]!];
+      else { const z = body.indexOf(0); if (z >= 0) trns = [z]; }
+    } else if (type === 'IDAT') idat.push(body);
+    else if (type === 'IEND') break;
+    pos += 12 + n;
+  }
+  if (cs === 'Indexed' && !pal.length) throw new Error(`Missing palette in ${file}`);
+  return { w, h, cs, bpc, dp, pal, trns, data: Buffer.concat(idat) };
+}
 
 export class MiniFpdf {
   readonly w: number;
@@ -48,6 +78,7 @@ export class MiniFpdf {
   private current: FontRef | null = null;
   private readonly fonts = new Map<string, FontRef>();
   private readonly pages: string[] = [];
+  private readonly images = new Map<string, PngInfo & { i: number }>();
   private title = '';
   private author = '';
 
@@ -60,6 +91,8 @@ export class MiniFpdf {
   getY() { return this.y; }
   setX(x: number) { this.x = x >= 0 ? x : this.w + x; }
   setTitle(t: string) { this.title = t; }
+  /** PageNo(): number of the current (last added) page. */
+  pageNo() { return this.pages.length; }
   setAuthor(a: string) { this.author = a; }
 
   // ---- state ---------------------------------------------------------------------------------
@@ -214,6 +247,23 @@ export class MiniFpdf {
     this.x = this.lMargin;
   }
 
+  /** Image(): PNG only (gray / RGB / palette, no alpha, 8-bit, non-interlaced) - what FPDF embeds without re-encoding. */
+  image(file: string, x: number | null, y: number | null, w = 0, h = 0) {
+    let info = this.images.get(file);
+    if (!info) {
+      info = { ...parsePng(readFileSync(file), file), i: this.images.size + 1 };
+      this.images.set(file, info);
+    }
+    if (w === 0 && h === 0) { w = -96; h = -96; }
+    if (w < 0) w = (-info.w * 72) / w / K;
+    if (h < 0) h = (-info.h * 72) / h / K;
+    if (w === 0) w = (h * info.w) / info.h;
+    if (h === 0) h = (w * info.h) / info.w;
+    if (y === null) { y = this.y; this.y += h; }
+    if (x === null) x = this.x;
+    this.out(`q ${f2(w * K)} 0 0 ${f2(h * K)} ${f2(x * K)} ${f2((this.h - (y + h)) * K)} cm /I${info.i} Do Q`);
+  }
+
   /** Page content streams as FPDF writes them (before compression). */
   contentStreams(): string[] { return [...this.pages]; }
 
@@ -229,7 +279,12 @@ export class MiniFpdf {
     const pageObj = (i: number) => 3 + 2 * i;
     const fontObj = (i: number) => 3 + 2 * nPages + i;
     const cmapObj = 3 + 2 * nPages + fonts.length;
-    const resObj = cmapObj + 1;
+    const imgs = [...this.images.values()];
+    // each image takes 1 object, +1 for an Indexed palette (written right after it)
+    const imgObj: number[] = [];
+    let nextObj = cmapObj + 1;
+    for (const im of imgs) { imgObj.push(nextObj); nextObj += im.cs === 'Indexed' ? 2 : 1; }
+    const resObj = nextObj;
     const infoObj = resObj + 1;
     const catObj = resObj + 2;
 
@@ -254,8 +309,24 @@ export class MiniFpdf {
     put(`<</Filter /FlateDecode /Length ${cm.length}>>\nstream\n`);
     put(cm);
     put('\nendstream\nendobj\n');
+    imgs.forEach((im, i) => {
+      newObj(imgObj[i]!);
+      let head = `<</Type /XObject\n/Subtype /Image\n/Width ${im.w}\n/Height ${im.h}\n`;
+      head += im.cs === 'Indexed' ? `/ColorSpace [/Indexed /DeviceRGB ${im.pal.length / 3 - 1} ${imgObj[i]! + 1} 0 R]\n` : `/ColorSpace /${im.cs}\n`;
+      head += `/BitsPerComponent ${im.bpc}\n/Filter /FlateDecode\n/DecodeParms <<${im.dp}>>\n`;
+      if (im.trns) head += `/Mask [${im.trns.map((t) => `${t} ${t} `).join('')}]\n`;
+      put(`${head}/Length ${im.data.length}>>\nstream\n`);
+      put(im.data);
+      put('\nendstream\nendobj\n');
+      if (im.cs === 'Indexed') {
+        newObj(imgObj[i]! + 1);
+        put(`<</Length ${im.pal.length}>>\nstream\n`);
+        put(im.pal);
+        put('\nendstream\nendobj\n');
+      }
+    });
     newObj(resObj);
-    put(`<</ProcSet [/PDF /Text]\n/Font <<${fonts.map((f, i) => `\n/F${f.index} ${fontObj(i)} 0 R`).join('')}\n>>\n/XObject <<\n>>\n>>\nendobj\n`);
+    put(`<</ProcSet [/PDF /Text${imgs.length ? ' /ImageB /ImageC /ImageI' : ''}]\n/Font <<${fonts.map((f, i) => `\n/F${f.index} ${fontObj(i)} 0 R`).join('')}\n>>\n/XObject <<${imgs.map((im, i) => `\n/I${im.i} ${imgObj[i]} 0 R`).join('')}\n>>\n>>\nendobj\n`);
     newObj(infoObj);
     const text = (v: string) => (/^[\x00-\x7f]*$/.test(v) ? `(${esc(v)})` : `(${esc(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(v, 'utf16le').swap16()]).toString('latin1'))})`);
     const d = new Date();

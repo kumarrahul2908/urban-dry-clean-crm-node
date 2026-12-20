@@ -455,6 +455,7 @@ ${raw(customerEditScript(u, jsonEncode, e, { id }))}
     const addressParts = [customer.address, customer.area, customer.city, customer.state, customer.pincode].filter((p) => p !== null && p !== undefined && String(p).trim() !== '');
     const u = (p: string) => ctx.baseUrl(p);
     const out = parseFloat(String(outstandingTotal)) || 0;
+    const dueRem = out > 0 && customer.mobile ? await app.services.dueReminder.stats(id) : { count: 0, last_at: null as string | null };
     const stars = (n: number) => '★'.repeat(Math.max(0, n));
     const emptyStars = (n: number) => '☆'.repeat(Math.max(0, 5 - n));
 
@@ -540,7 +541,7 @@ ${raw(customerEditScript(u, jsonEncode, e, { id }))}
       <span class="cv-stat-icon"><i class="fa-solid fa-circle-exclamation"></i></span>
       <span class="cv-stat-body"><span class="cv-stat-value cv-stat-value--money">${money(outstandingTotal)}</span><span class="cv-stat-label">Outstanding</span></span>
       ${out > 0 && customer.mobile ? html`
-      <button type="button" id="sendDueReminderBtn" style="margin-left:10px;background:#25D366;color:#fff;border:0;border-radius:6px;padding:6px 12px;font-size:12.5px;cursor:pointer;">Send Due Reminder</button>` : ''}
+      <button type="button" id="sendDueReminderBtn" title="${dueRem.last_at ? 'Last sent: ' + ctx.datetime(dueRem.last_at, 'd M Y, h:i A') : 'Abhi tak koi reminder nahi bheja'}" style="margin-left:10px;background:#dc3545;color:#fff;border:0;border-radius:6px;padding:6px 12px;font-size:12.5px;cursor:pointer;">Send Due Reminder <span id="dueRemCount" style="background:#fff;color:#dc3545;border-radius:10px;padding:1px 7px;margin-left:4px;font-weight:700;">${dueRem.count} bheje</span></button>` : ''}
     </div>
     <div class="cv-stat cv-stat--wallet">
       <span class="cv-stat-icon"><i class="fa-solid fa-wallet"></i></span>
@@ -611,7 +612,7 @@ ${raw(customerEditScript(u, jsonEncode, e, { id }))}
             <tbody>
             ${garments.length === 0 ? html`<tr><td colspan="6" class="cv-empty">No garment history yet.</td></tr>` : ''}
             ${garments.map((g) => html`
-              <tr><td data-label="Garment">${g.garment_name}</td><td data-label="Service"><span class="cv-chip">${g.service_name}</span></td><td data-label="Order#">${g.order_number}</td><td data-label="Date">${raw(ctx.date(g.order_date))}</td><td class="text-end" data-label="Qty">${g.weight !== null ? raw(e(String(g.weight)) + ' kg') : e(String(g.quantity))}</td><td class="text-end" data-label="Rate">${raw(money(g.rate))}${g.weight !== null ? '/kg' : ''}</td></tr>`)}
+              <tr><td data-label="Garment">${g.garment_name}</td><td data-label="Service"><span class="cv-chip">${g.service_name}</span></td><td data-label="Order#">${g.order_number}</td><td data-label="Date">${raw(ctx.date(g.order_date))}</td><td class="text-end" data-label="Qty">${g.weight !== null ? raw(e(String(g.weight)) + ' kg') : e(String(g.quantity))}</td><td class="text-end" data-label="Rate">${raw(ctx.rate(g.rate))}${g.weight !== null ? '/kg' : ''}</td></tr>`)}
             </tbody>
           </table>
           </div>

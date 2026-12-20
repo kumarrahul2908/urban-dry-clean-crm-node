@@ -56,8 +56,13 @@ export async function registerMobileReturnRoutes(app: FastifyInstance) {
       });
     }
     const ids = String(fields.item_ids ?? '').split(',').map((x) => toInt(x)).filter((x) => x !== 0);
-    const res = await returns.createReturn(orderId, ids, toInt(fields.reason_id), String(fields.note ?? ''), photo, ctx.id, req.ip);
-    if (res.success) return ok({ registered: res.count });
+    const qtyMap: Record<number, number> = {};
+    for (const pair of String(fields.item_qty ?? '').split(',')) { // "12:1,13:2"
+      const kv = pair.split(':');
+      if (kv.length === 2 && toInt(kv[0]) > 0) qtyMap[toInt(kv[0])] = toInt(kv[1]);
+    }
+    const res = await returns.createReturn(orderId, ids, toInt(fields.reason_id), String(fields.note ?? ''), photo, ctx.id, req.ip, qtyMap);
+    if (res.success) return ok({ registered: res.count, unprocessed: res.unprocessed });
     throw new ApiError('return_failed', res.errors.join(' '), 422);
   };
   route('GET', 'order_return', 'orders.edit', handler);

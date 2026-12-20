@@ -25,6 +25,8 @@ export class CustomerSegments {
     birthday_today: 'Birthday Today',
     birthday_this_week: 'Birthday This Week',
     new_customers: 'New Customers (30 days)',
+    due_15_days: 'Due 15-29 din (delivery se)',
+    due_30plus_days: 'Due 30+ din (delivery se)',
   };
 
   private async storeFilter(alias: string, storeId: number | null): Promise<[string, unknown[]]> {
@@ -54,7 +56,7 @@ export class CustomerSegments {
       `SELECT c.id, c.full_name, c.mobile, c.communication_preference, MAX(o.order_date) AS last_order_date,
              DATEDIFF(CURDATE(), MAX(o.order_date)) AS days_inactive
              FROM customers c JOIN orders o ON o.customer_id = c.id
-             WHERE c.is_active = 1${whatsAppOnly ? " AND c.communication_preference = 'WhatsApp'" : ''}${sf}
+             WHERE c.is_active = 1${whatsAppOnly ? " AND c.mobile IS NOT NULL AND c.mobile <> ''" : ''}${sf}
              GROUP BY c.id
              HAVING DATEDIFF(CURDATE(), MAX(o.order_date)) >= ? ${upper}
              ORDER BY days_inactive DESC`,
@@ -73,7 +75,7 @@ export class CustomerSegments {
     return this.db.query(
       `SELECT c.id, c.full_name, c.mobile, c.communication_preference, SUM(o.grand_total) AS total_revenue
        FROM customers c JOIN orders o ON o.customer_id = c.id
-       WHERE c.is_active = 1 AND c.communication_preference = 'WhatsApp' AND o.order_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)${sf}
+       WHERE c.is_active = 1 AND c.mobile IS NOT NULL AND c.mobile <> '' AND o.order_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)${sf}
        GROUP BY c.id ORDER BY total_revenue DESC LIMIT ?`,
       [withinDays, ...sfp, limit]);
   }
@@ -82,7 +84,7 @@ export class CustomerSegments {
     return this.db.query(
       `SELECT id, full_name, mobile, communication_preference, birthday
        FROM customers
-       WHERE is_active = 1 AND communication_preference = 'WhatsApp' AND birthday IS NOT NULL
+       WHERE is_active = 1 AND mobile IS NOT NULL AND mobile <> '' AND birthday IS NOT NULL
        AND DATEDIFF(
              DATE(CONCAT(YEAR(CURDATE()) + IF(DATE_FORMAT(birthday,'%m%d') < DATE_FORMAT(CURDATE(),'%m%d'), 1, 0), '-', MONTH(birthday), '-', DAY(birthday))),
              CURDATE()
@@ -91,8 +93,41 @@ export class CustomerSegments {
 
   newCustomers(withinDays = 30): Promise<Row[]> {
     return this.db.query(
-      "SELECT id, full_name, mobile, communication_preference FROM customers WHERE is_active = 1 AND communication_preference = 'WhatsApp' AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)",
+      "SELECT id, full_name, mobile, communication_preference FROM customers WHERE is_active = 1 AND mobile IS NOT NULL AND mobile <> '' AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)",
       [withinDays]);
+  }
+
+  /**
+   * Bulk "due" reminders. Customers with an open balance on DELIVERED orders, counted from the delivery date
+   * (orders.updated_at is the delivery date, same as the dashboard). One row per customer: total due across the qualifying orders +
+   * their order numbers, so a template can say "order A0123, A0150 ka Rs 1,500 baaki".
+   */
+  async dueAfterDelivery(minDays: number, maxDays: number | null = null, storeId: number | null = null, onlyCustomerIds: number[] | null = null): Promise<Row[]> {
+    const [sf, sfp] = await this.storeFilter('o', storeId);
+    const upper = maxDays !== null ? 'AND DATEDIFF(CURDATE(), DATE(o.updated_at)) <= ?' : '';
+    const onlyIds = (onlyCustomerIds ?? []).map((x) => Math.trunc(Number(x)) || 0).filter((x) => x !== 0);
+    if (onlyCustomerIds !== null && onlyIds.length === 0) return [];
+    const idSql = onlyIds.length ? ` AND c.id IN (${onlyIds.join(',')})` : ''; // ints only
+    const rows = await this.db.query<Row>(
+      `SELECT c.id, c.full_name, c.mobile, c.communication_preference,
+              SUM(ar.due_amount) AS due_total,
+              GROUP_CONCAT(COALESCE(o.short_order_code, o.order_number) ORDER BY o.updated_at SEPARATOR ', ') AS order_numbers,
+              MAX(DATEDIFF(CURDATE(), DATE(o.updated_at))) AS days_since_delivery
+       FROM accounts_receivable ar
+       JOIN orders o ON o.id = ar.order_id
+       JOIN order_statuses s ON s.id = o.status_id AND s.status_key = 'delivered'
+       JOIN customers c ON c.id = ar.customer_id
+       WHERE ar.status = 'Open' AND ar.due_amount >= 1 AND o.cancelled_at IS NULL
+         AND c.is_active = 1 AND c.mobile IS NOT NULL AND c.mobile <> ''
+         AND DATEDIFF(CURDATE(), DATE(o.updated_at)) >= ? ${upper}${sf}${idSql}
+       GROUP BY c.id
+       ORDER BY days_since_delivery DESC`,
+      [minDays, ...(maxDays !== null ? [maxDays] : []), ...sfp]);
+    for (const r of rows) {
+      r.due_amount = (parseFloat(String(r.due_total)) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      r.order_numbers = Array.from(String(r.order_numbers ?? '')).slice(0, 120).join('');
+    }
+    return rows;
   }
 
   resolve(key: string, storeId: number | null = null): Promise<Row[]> {
@@ -108,6 +143,8 @@ export class CustomerSegments {
       case 'birthday_today': return this.birthdayInRange(0);
       case 'birthday_this_week': return this.birthdayInRange(7);
       case 'new_customers': return this.newCustomers(30);
+      case 'due_15_days': return this.dueAfterDelivery(15, 29, storeId);
+      case 'due_30plus_days': return this.dueAfterDelivery(30, null, storeId);
       default: return Promise.resolve([]);
     }
   }

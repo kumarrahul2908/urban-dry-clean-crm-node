@@ -1,9 +1,10 @@
 import { readFile, unlink } from 'node:fs/promises';
+import { dueSearchClause } from '../../services/dueSearch.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../../db/pool.js';
 import { addDays, dayMon, isStrtotimeDate, monthStartIn, todayIn } from '../../lib/dates.js';
 import { ApiError, num, ok } from '../../lib/http.js';
-import { round2, toFloat, toInt } from '../../lib/php.js';
+import { phpEmpty, round2, toFloat, toInt } from '../../lib/php.js';
 import { qInt, qStr } from '../../lib/query.js';
 import { auditOptions, fetchAudit, parseFilters, roleAllowed } from '../../services/auditViewer.js';
 import { CustomerSegments } from '../../services/customerSegments.js';
@@ -171,10 +172,12 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     const dueDate = qStr(q.due_date);
     const ageing = qStr(q.ageing);
     const minAmount = qStr(q.min_amount);
+    const dq = qStr(q.q);
     let where = "ar.status = 'Open' AND ar.due_amount >= 1";
     const params: unknown[] = [];
     if (customerSearch !== '') { where += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; params.push(`%${customerSearch}%`, `%${customerSearch}%`); }
     if (orderSearch !== '') { where += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; params.push(`%${orderSearch}%`, `%${orderSearch}%`); }
+    { const [qSql, qParams] = dueSearchClause(dq); where += qSql; params.push(...qParams); }
     if (dueDate !== '') { where += ' AND ar.due_date = ?'; params.push(dueDate); }
     if (minAmount !== '' && /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/.test(minAmount)) { where += ' AND ar.due_amount >= ?'; params.push(toFloat(minAmount)); }
     const ageingCase = `CASE
@@ -187,7 +190,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     if (ageing !== '') { where += ` AND (${ageingCase}) = ?`; params.push(ageing); }
     const rows = await db.query<Raw>(
       `SELECT ar.order_id, ar.total_amount, ar.paid_amount, ar.due_amount, ar.due_date,
-              c.full_name AS customer_name, c.mobile, o.order_number, o.short_order_code, o.order_date, ${ageingCase} AS ageing_bucket,
+              c.full_name AS customer_name, c.mobile, c.address, c.area, c.city, o.order_number, o.short_order_code, o.order_date, ${ageingCase} AS ageing_bucket,
               (SELECT MAX(p.payment_date) FROM payments p WHERE p.order_id = ar.order_id AND p.payment_kind != 'Refund') AS last_payment_date
        FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id JOIN customers c ON c.id = ar.customer_id
        WHERE ${where} ORDER BY ar.due_date, ar.id`, params); // ar.id: PHP leaves ties unspecified
@@ -205,6 +208,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     return ok({
       receivables: rows.map((r) => ({
         order_id: num(r.order_id), order_number: r.short_order_code ?? r.order_number, order_date: r.order_date, customer_name: r.customer_name, mobile: r.mobile,
+        address: [r.address, r.area, r.city].filter((x) => !phpEmpty(x)).join(', ').trim(),
         total_amount: num(r.total_amount), paid_amount: num(r.paid_amount), due_amount: num(r.due_amount), due_date: r.due_date,
         ageing_bucket: r.ageing_bucket, last_payment_date: r.last_payment_date,
       })),
@@ -224,6 +228,19 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     const data = await dashboardDrill.fetch(db, metric, ctx.store_id !== null ? [Number(ctx.store_id)] : null, todayIn(tz));
     return ok({ title: data.title, rows: data.rows, total_due: data.total_due });
   });
+
+  // GET due_list_pdf?q=&ageing=
+  for (const name of ['due_list_pdf', 'due_list_pdf.php']) {
+    app.get(`/${name}`, async (req: FastifyRequest, reply: FastifyReply) => {
+      await auth(req, 'accounts.view');
+      const qq = req.query as Q;
+      const r = await app.services.dueListPdf.generate(qStr(qq.q), qStr(qq.ageing));
+      if (!r.success || !r.file_path) throw new ApiError('pdf_failed', r.error ?? 'Could not generate the PDF.', 500);
+      const bytes = await readFile(r.file_path);
+      await unlink(r.file_path).catch(() => {});
+      return reply.header('Content-Disposition', `inline; filename="Due-List-${todayIn(tz)}.pdf"`).type('application/pdf').send(bytes);
+    });
+  }
 
   // GET overdue_pdf?mode=summary|details
   for (const name of ['overdue_pdf', 'overdue_pdf.php']) {

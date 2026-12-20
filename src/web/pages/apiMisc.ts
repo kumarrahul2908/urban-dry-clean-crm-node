@@ -1,4 +1,5 @@
 import { otherStoreOrder, orderHiddenFromStore } from '../../auth/stores.js';
+import { isAdminRole, resolveBackDate } from '../../lib/backDate.js';
 import type { FastifyInstance } from 'fastify';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
@@ -136,16 +137,13 @@ export function registerApiMisc(app: FastifyInstance) {
   const mobileOf = async (customerId: number) => (await db.query<Row>('SELECT mobile FROM customers WHERE id = ?', [customerId]))[0]?.mobile ?? null;
   const errOf = (r: { success: boolean; error?: string | null }) => ('error' in r ? r.error ?? null : null);
 
-  wa('whatsapp_send_due_reminder', 'accounts.view', async (ctx, p) => {
-    const customerId = toInt(p.customer_id);
-    if (!customerId) return json({ success: false, error: 'Missing customer_id.' }, 422);
-    const customer = (await db.query<Row>('SELECT id, full_name, mobile FROM customers WHERE id = ?', [customerId]))[0];
-    if (!customer) return json({ success: false, error: 'Customer not found.' }, 404);
-    if (phpEmpty(customer.mobile)) return json({ success: false, error: 'This customer has no mobile number on file.' }, 422);
-    const due = (await db.query<Row>("SELECT ar.due_amount, COALESCE(o.short_order_code, o.order_number) AS order_number FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id WHERE ar.customer_id = ? AND ar.status = 'Open' AND ar.due_amount > 0 ORDER BY ar.due_amount DESC LIMIT 1", [customerId]))[0];
-    if (!due) return json({ success: false, error: 'This customer has no open due to remind about.' }, 422);
-    const r = await whatsapp.enqueue(customerId, null, customer.mobile, 'payment_reminder', { due_amount: numberFormat2(parseFloat(due.due_amount)), order_number: due.order_number }, `due_reminder_manual:${customerId}:${ctx.today}`);
-    return json({ success: r.success, error: r.error, duplicate: r.duplicate });
+  wa('whatsapp_send_due_reminder', 'accounts.view', async (_ctx, p) => {
+    const customerId = toInt(p.customer_id), orderId = toInt(p.order_id);
+    if (!customerId && !orderId) return json({ success: false, error: 'Missing customer_id or order_id.' }, 422);
+    // The approved template names ONE order, so a customer with several dues gets their largest one (customer mode) or exactly the chosen order
+    // (order mode); one reminder per order/customer per day.
+    const r = await app.services.dueReminder.send(customerId || null, orderId || null);
+    return json({ success: r.success, error: r.error, duplicate: r.duplicate, order_number: r.order_number, amount: r.amount }, r.success ? 200 : r.code === 'not_found' ? 404 : r.code === 'send_failed' ? 502 : 422);
   });
   wa('whatsapp_send_invoice', 'billing.view', async (ctx, p) => {
     const orderId = toInt(p.order_id);
@@ -169,7 +167,9 @@ export function registerApiMisc(app: FastifyInstance) {
     // payment_type_id = 0 (or amount <= 0) means "Due" was chosen -- nothing to record, the order's
     // existing due balance is simply left as-is, same as recordPayment() already treats an empty array.
     const paymentLines = paymentTypeId > 0 && amount > 0 ? [{ payment_type_id: paymentTypeId, amount }] : [];
-    const result = await orders.markDelivered(orderId, { userId: ctx.data.user_id!, ip: ctx.req.ip }, paymentLines);
+    const [backDt, bdErr] = resolveBackDate(p.back_date, isAdminRole(ctx.roleName()), ctx.svc.env.APP_TIMEZONE);
+    if (bdErr) return json({ success: false, error: bdErr }, 422);
+    const result = await orders.markDelivered(orderId, { userId: ctx.data.user_id!, ip: ctx.req.ip }, paymentLines, backDt, String(p.delivered_by ?? ''), String(p.delivery_notes ?? ''));
     if (!result.success) return json({ success: false, error: (result.errors ?? []).join(' ') }, 422);
     return json({ success: true, payment_errors: result.payment_errors ?? [] });
   });
@@ -185,9 +185,11 @@ export function registerApiMisc(app: FastifyInstance) {
     if (!paymentTypeId || amount <= 0) return json({ success: false, error: 'Choose a payment method and enter an amount greater than zero.' }, 422);
     const order = (await db.query<Row>('SELECT customer_id FROM orders WHERE id = ?', [orderId]))[0];
     if (!order) return json({ success: false, error: 'Order not found.' }, 404);
-    const result = await orders.recordPayment(orderId, Number(order.customer_id), [{ payment_type_id: paymentTypeId, amount }], 0.0, { userId: ctx.data.user_id!, ip: ctx.req.ip });
+    const [backDt, bdErr] = resolveBackDate(p.back_date, isAdminRole(ctx.roleName()), ctx.svc.env.APP_TIMEZONE);
+    if (bdErr) return json({ success: false, error: bdErr }, 422);
+    const result = await orders.recordPayment(orderId, Number(order.customer_id), [{ payment_type_id: paymentTypeId, amount }], 0.0, { userId: ctx.data.user_id!, ip: ctx.req.ip }, { paymentDateTime: backDt });
     if (!result.success) return json({ success: false, error: (result.errors ?? []).join(' ') }, 422);
-    return json({ success: true });
+    return json({ success: true, wallet_credited: Number(result.wallet_credited ?? 0) });
   });
   // ---- order-scoped Send to / Receive from Workshop (Order Detail buttons) -------------------------
   // Same WorkshopService calls modules/workshop/send.php and receive.php make, pre-filtered to one order's own items.

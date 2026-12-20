@@ -277,6 +277,24 @@ if (cancelConfirmBtn) cancelConfirmBtn.addEventListener('click', function () {
     }
   });
 });
+const btnSendDueReminder = document.getElementById('btnSendDueReminder');
+if (btnSendDueReminder) btnSendDueReminder.addEventListener('click', function () {
+  const btn = this;
+  if (!confirm('Is order ka payment due reminder WhatsApp par bhejna hai?')) return;
+  const originalHtml = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = 'Sending...';
+  const formData = new FormData();
+  formData.append('order_id', ORDER_ID);
+  formData.append('csrf_token', ${j(a.csrf)});
+  fetch('${h(u('api/whatsapp_send_due_reminder.php'))}', { method: 'POST', body: formData })
+    .then(r => r.json())
+    .then(function (result) {
+      btn.disabled = false; btn.innerHTML = originalHtml;
+      if (result.success && !result.duplicate) { const cEl = document.getElementById('dueRemCount'); if (cEl) cEl.textContent = (parseInt(cEl.textContent, 10) + 1) + ' bheje'; }
+      alert(result.success ? (result.duplicate ? 'Aaj is order ka reminder pehle hi bhej diya gaya hai.' : 'Due reminder bhejne ke liye queue ho gaya.') : 'Could not send: ' + (result.error || 'Unknown error.'));
+    })
+    .catch(function () { btn.disabled = false; btn.innerHTML = originalHtml; alert('Could not reach the server. Please try again.'); });
+});
 const btnSendInvoiceWhatsapp = document.getElementById('btnSendInvoiceWhatsapp');
 if (btnSendInvoiceWhatsapp) btnSendInvoiceWhatsapp.addEventListener('click', function () {
   const btn = this;
@@ -318,6 +336,7 @@ function getPaymentModal() {
 const btnMarkDelivered = document.getElementById('btnMarkDelivered');
 if (btnMarkDelivered) btnMarkDelivered.addEventListener('click', function () {
   pmMode = 'deliver';
+  document.getElementById('pmDeliveryRow').classList.remove('d-none');
   document.getElementById('paymentModalTitle').textContent = 'Mark as Delivered';
   document.getElementById('paymentModalNote').textContent = 'Record a payment now, or leave it as Due to collect later.';
   document.getElementById('pmError').classList.add('d-none');
@@ -326,6 +345,7 @@ if (btnMarkDelivered) btnMarkDelivered.addEventListener('click', function () {
 const btnAddPayment = document.getElementById('btnAddPayment');
 if (btnAddPayment) btnAddPayment.addEventListener('click', function () {
   pmMode = 'payment';
+  document.getElementById('pmDeliveryRow').classList.add('d-none');
   document.getElementById('paymentModalTitle').textContent = 'Add Payment';
   document.getElementById('paymentModalNote').textContent = 'Record a payment against this order\\'s outstanding due.';
   document.getElementById('pmPaymentType').value = ${j(a.defaultPaymentTypeId)}; // default to the first real method, not "Due" -- this button exists specifically to take a payment
@@ -350,6 +370,8 @@ document.getElementById('pmConfirmBtn')?.addEventListener('click', function () {
   formData.append('payment_type_id', paymentTypeId);
   formData.append('amount', amount);
   formData.append('csrf_token', ${j(a.csrf)});
+  const bd = document.getElementById('pmBackDate'); if (bd && bd.value) formData.append('back_date', bd.value);
+  if (pmMode === 'deliver') { formData.append('delivered_by', document.getElementById('pmDeliveredBy').value); formData.append('delivery_notes', document.getElementById('pmDeliveryNotes').value); }
   const endpoint = pmMode === 'deliver'
     ? ${j(u('api/orders_mark_delivered.php'))}
     : ${j(u('api/orders_record_payment.php'))};

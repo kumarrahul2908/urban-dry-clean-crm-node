@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,7 +7,7 @@ import { join } from 'node:path';
 import type { Db } from '../db/pool.js';
 import { cp1252 } from '../pdf/cp1252.js';
 import { MiniFpdf } from '../pdf/miniFpdf.js';
-import { numberFormat2, phpEmpty } from '../lib/php.js';
+import { numberFormat0, numberFormat2, phpEmpty } from '../lib/php.js';
 import { getSetting } from './settings.js';
 import type { InvoicePdfGenerator } from './whatsappService.js';
 
@@ -61,13 +63,18 @@ export class InvoicePdfService implements InvoicePdfGenerator {
   /** Pure layout. */
   static render(order: Row, items: Row[], business: Business): MiniFpdf {
     const pdf = new MiniFpdf();
-    const money = (v: unknown) => `${business.currencySymbol} ${numberFormat2(f(v))}`;
+    const money = (v: unknown) => `${business.currencySymbol} ${numberFormat0(f(v))}`;
     pdf.setTitle(`Invoice ${phpEmpty(order.invoice_number) ? str(order.order_number) : str(order.invoice_number)}`);
     pdf.setAuthor(business.name);
     pdf.addPage();
     InvoicePdfService.header(pdf, order, business);
     let y = InvoicePdfService.infoBoxes(pdf, order);
     y = InvoicePdfService.itemsTable(pdf, items, business, y + 6, money);
+    if (y + 4 + 46 > 242) { // totals block (~46mm) would run into the No Cash Policy banner: move it to a fresh page
+      InvoicePdfService.footer(pdf, business);
+      pdf.addPage();
+      y = 15;
+    }
     InvoicePdfService.totals(pdf, order, items, y + 4, money);
     InvoicePdfService.footer(pdf, business);
     return pdf;
@@ -168,7 +175,7 @@ export class InvoicePdfService implements InvoicePdfGenerator {
       n++;
       const remarks = str(it.remarks).trim();
       const rowH = remarks !== '' ? 11 : 7.5;
-      if (y + rowH > 262) {
+      if (y + rowH > 240) {
         InvoicePdfService.footer(pdf, b);
         pdf.addPage();
         y = drawHead(15);
@@ -276,6 +283,8 @@ export class InvoicePdfService implements InvoicePdfGenerator {
   }
 
   private static footer(pdf: MiniFpdf, b: Business) {
+    const policy = fileURLToPath(new URL('../../public/assets/img/no_cash_policy.png', import.meta.url)); // Hindi needs an image: core fonts are ASCII only
+    if (existsSync(policy)) pdf.image(policy, 15, 244, 180);
     draw(pdf, LINE);
     pdf.setLineWidth(0.3);
     pdf.line(15, 272, 195, 272);
