@@ -272,7 +272,11 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
       `SELECT pt.type_name, COALESCE(SUM(ptx.amount),0) AS total FROM payment_transactions ptx
        JOIN payments p ON p.id = ptx.payment_id JOIN payment_types pt ON pt.id = ptx.payment_type_id JOIN customers c ON c.id = p.customer_id LEFT JOIN orders o ON o.id = p.order_id
        WHERE ${fw} AND p.payment_kind ${refund ? '=' : '!='} 'Refund' GROUP BY pt.id ORDER BY pt.sort_order`, fp);
-    const collections = await byType(false), refunds = await byType(true);
+    const collectionsAll = await byType(false), refunds = await byType(true);
+    // Own Use / Staff = kapde ghar ke ya staff ke: paisa aaya nahi, isliye Total Collection me nahi judte; alag dikhte hain.
+    const isInternal = (r: Row) => ['Own Use', 'Staff'].includes(String(r.type_name));
+    const internalUse = collectionsAll.filter(isInternal);
+    const collections = collectionsAll.filter((r) => !isInternal(r));
     const sum = (rows: Row[]) => phpRound(rows.reduce((a, r) => a + flt(r.total), 0), 2);
     const totalCollections = sum(collections), totalRefunds = sum(refunds);
     const netCollection = phpRound(totalCollections - totalRefunds, 2);
@@ -350,6 +354,9 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
             ${collections.map((c) => html`
               <tr><td>${c.type_name}</td><td class="text-end">${raw(money(c.total))}</td></tr>`)}
           </table>
+          ${internalUse.length ? html`<div class="small text-muted mt-1">Own / Staff use (collection me nahi gina):
+            ${internalUse.map((iu) => html`<span class="badge bg-secondary me-1">${iu.type_name} ${raw(money(iu.total))}</span>`)}
+          </div>` : ''}
         </div>
         <div class="col-md-6">
           <h6 class="fw-bold">Refunds by Method</h6>

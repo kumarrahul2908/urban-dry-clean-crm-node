@@ -27,6 +27,7 @@ import { WorkshopInvoice } from './services/workshopInvoice.js';
 import { ReturnService } from './services/returnService.js';
 import { FirebaseService } from './services/firebaseService.js';
 import { ChallanPdfService } from './services/challanPdf.js';
+import { PaymentModeService } from './services/paymentModeService.js';
 import { WorkshopBillPdfService } from './services/workshopBillPdf.js';
 import { QcService } from './services/qcService.js';
 import { ExpenseService } from './services/expenseService.js';
@@ -82,6 +83,7 @@ export interface Services {
   workshop: WorkshopService;
   workshopInvoice: WorkshopInvoice;
   returns: ReturnService;
+  paymentMode: PaymentModeService;
   firebase: FirebaseService;
   challanPdf: ChallanPdfService;
   workshopBillPdf: WorkshopBillPdfService;
@@ -153,6 +155,7 @@ export function buildServices(env: Env, db: Db, options: BuildOptions = {}): Ser
     workshop,
     workshopInvoice: new WorkshopInvoice(db, audit, workshop, env.APP_TIMEZONE),
     returns: new ReturnService(db, audit, notifications, storage),
+    paymentMode: new PaymentModeService(db, audit),
     firebase: new FirebaseService(db, crypto),
     challanPdf,
     workshopBillPdf,

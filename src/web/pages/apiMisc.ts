@@ -21,6 +21,15 @@ const notPost = () => json({ success: false, error: 'Invalid request method.' },
 export function registerApiMisc(app: FastifyInstance) {
   const { db, audit, whatsapp, orders, workshop } = app.services;
 
+  // ---- api/payment_mode_update.php: change the mode of a past payment line (payments.adjust) ---------------------
+  webPage(app, '/api/payment_mode_update', { auth: 'payments.adjust', ...post }, async (ctx, req) => {
+    if (req.method !== 'POST') return notPost();
+    if (!ctx.csrfValid()) return csrfFail();
+    const b = body(ctx);
+    const r = await app.services.paymentMode.change(toInt(b.line_id), toInt(b.payment_type_id), ctx.data.user_id!, str(b.reason), req.ip);
+    return r.success ? json({ success: true, from: r.from, to: r.to }) : json({ success: false, error: r.error }, 422);
+  });
+
   // ---- api/voice_pos_parse.php: inert stub ------------------------------------------------------
   webPage(app, '/api/voice_pos_parse', { auth: 'public', ...post }, async () => json({ success: false, error: 'Voice POS has been removed from this environment.' }, 410));
 

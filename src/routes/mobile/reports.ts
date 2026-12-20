@@ -129,7 +129,9 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
          JOIN customers c ON c.id = p.customer_id
          LEFT JOIN orders o ON o.id = p.order_id
          WHERE ${fw} AND ${kind} GROUP BY pt.id ORDER BY pt.sort_order`, fp)).map((r) => ({ type_name: r.type_name, total: num(r.total) }));
-    const collections = await byMethod("p.payment_kind != 'Refund'");
+    const collectionsAll = await byMethod("p.payment_kind != 'Refund'");
+    const internalUse = collectionsAll.filter((c) => ['Own Use', 'Staff'].includes(c.type_name));
+    const collections = collectionsAll.filter((c) => !['Own Use', 'Staff'].includes(c.type_name));
     const refunds = await byMethod("p.payment_kind = 'Refund'");
     const totalCollections = round2(sum(collections.map((c) => c.total)));
     const totalRefunds = round2(sum(refunds.map((c) => c.total)));
@@ -147,7 +149,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
        JOIN payment_transactions ptx ON ptx.payment_id = p.id JOIN payment_types pt ON pt.id = ptx.payment_type_id
        WHERE ${fw} GROUP BY p.id ORDER BY p.payment_date DESC`, fp);
     return ok({
-      date, collections, refunds, total_collections: totalCollections, total_refunds: totalRefunds,
+      date, collections, internal_use: internalUse, refunds, total_collections: totalCollections, total_refunds: totalRefunds,
       net_collection: round2(totalCollections - totalRefunds), advance_received: advanceReceived,
       paid_count: num(counts?.paid_count ?? 0), partial_count: num(counts?.partial_count ?? 0), unpaid_count: num(counts?.unpaid_count ?? 0),
       total_outstanding: num(counts?.total_outstanding ?? 0),

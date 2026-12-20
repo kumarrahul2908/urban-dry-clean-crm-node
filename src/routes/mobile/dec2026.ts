@@ -9,7 +9,7 @@ const intOf = (v: unknown) => { const n = parseInt(String(v ?? ''), 10); return 
 
 /** Ports of the mobile endpoints added 23 Nov – 10 Dec 2026: leads_*, lead_*, payment_screenshot*. */
 export async function registerMobileDec2026Routes(app: FastifyInstance) {
-  const { db, env } = app.services;
+  const { db, env, paymentMode } = app.services;
   const route = (method: 'GET' | 'POST', name: string, permission: string, handler: (req: FastifyRequest, ctx: Awaited<ReturnType<typeof app.requireToken>>) => Promise<unknown>) => {
     const h = async (req: FastifyRequest) => {
       const ctx = await app.requireToken(req);
@@ -42,6 +42,15 @@ export async function registerMobileDec2026Routes(app: FastifyInstance) {
     const notes = i.notes !== undefined && i.notes !== null ? Array.from(String(i.notes).trim()).slice(0, 255).join('') : null;
     if (!id || !['contacted', 'dismissed', 'new'].includes(status)) throw new ApiError('invalid_request', 'id and status required.', 422);
     return ok({ updated: await leadService.setStatus(db, id, status, notes) });
+  });
+
+  // ---- Payment mode edit (permission payments.adjust) -----------------------------------------------------
+  route('POST', 'payment_mode_update', 'payments.adjust', async (req, ctx) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new ApiError('invalid_request', 'Invalid request payload.', 400);
+    const i = req.body as Raw;
+    const r = await paymentMode.change(intOf(i.line_id), intOf(i.payment_type_id), num(ctx.id), String(i.reason ?? ''), req.ip);
+    if (!r.success) throw new ApiError('invalid_request', r.error, 422);
+    return ok({ updated: true, from: r.from, to: r.to });
   });
 
   // ---- Payment screenshots --------------------------------------------------------------------------------

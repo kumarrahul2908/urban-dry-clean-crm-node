@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { canActAsStoreForOrder, canEditOrderOfStore, orderHiddenFromStore, resolveAuthorizedStoreId } from '../../auth/stores.js';
 import type { UserContext } from '../../auth/apiAuth.js';
 import { ApiError, num, ok } from '../../lib/http.js';
-import { isNumeric, phpEmpty, round2, toFloat, toInt } from '../../lib/php.js';
+import { isNumeric, phpEmpty, phpRound, round2, toFloat, toInt } from '../../lib/php.js';
 import { qInt, qStr } from '../../lib/query.js';
 import { getSetting } from '../../services/settings.js';
 
@@ -300,6 +300,19 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
       `SELECT COUNT(DISTINCT p.id) AS n FROM payments p LEFT JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = p.customer_id LEFT JOIN payment_transactions pt ON pt.payment_id = p.id WHERE ${w}`,
       params,
     )) as [{ n: number }];
+    // Filtered list ka total (saare pages ka, sirf dikhne wale 30 ka nahi). Refund minus. Method filter laga ho to usi method ki lines
+    // ka total; nahi to Own Use / Staff ko chhodkar (wo paisa aaya nahi) -- unka alag internal_amount.
+    const idsSql = `SELECT DISTINCT p.id FROM payments p LEFT JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = p.customer_id LEFT JOIN payment_transactions pt ON pt.payment_id = p.id WHERE ${w}`;
+    const sumSql = (typeCond: string) => `SELECT COALESCE(SUM(IF(p.payment_kind = 'Refund', -ptx.amount, ptx.amount)), 0) AS v
+       FROM payment_transactions ptx JOIN payments p ON p.id = ptx.payment_id JOIN payment_types ty ON ty.id = ptx.payment_type_id
+       WHERE p.id IN (${idsSql}) AND ${typeCond}`;
+    let totalAmount = 0, internalAmount = 0;
+    if (paymentTypeId) {
+      totalAmount = phpRound(toFloat((await db.query<Raw>(sumSql('ptx.payment_type_id = ?'), [...params, paymentTypeId]))[0]?.v), 2);
+    } else {
+      totalAmount = phpRound(toFloat((await db.query<Raw>(sumSql("ty.type_name NOT IN ('Own Use','Staff')"), params))[0]?.v), 2);
+      internalAmount = phpRound(toFloat((await db.query<Raw>(sumSql("ty.type_name IN ('Own Use','Staff')"), params))[0]?.v), 2);
+    }
     const rows = await db.query<Raw>(
       `SELECT DISTINCT p.id, p.payment_number, p.order_id, o.order_number, o.short_order_code, c.full_name AS customer_name,
               p.payment_date, p.total_amount, p.payment_kind, p.remarks, u.full_name AS created_by_name
@@ -311,14 +324,14 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
     const linesByPayment = new Map<number, Raw[]>();
     if (rows.length) {
       const lines = await db.query<Raw>(
-        `SELECT pt.payment_id, pty.type_name, pt.amount, pt.reference_no
+        `SELECT pt.id AS line_id, pt.payment_id, pty.type_name, pt.amount, pt.reference_no
          FROM payment_transactions pt JOIN payment_types pty ON pty.id = pt.payment_type_id
          WHERE pt.payment_id IN (?) ORDER BY pt.id`,
         [rows.map((r) => r.id)],
       );
       for (const l of lines) {
         const k = Number(l.payment_id);
-        linesByPayment.set(k, [...(linesByPayment.get(k) ?? []), { type_name: l.type_name, amount: num(l.amount), reference_no: l.reference_no }]);
+        linesByPayment.set(k, [...(linesByPayment.get(k) ?? []), { line_id: Number(l.line_id), type_name: l.type_name, amount: num(l.amount), reference_no: l.reference_no }]);
       }
     }
     const types = await db.query<Raw>('SELECT id, type_name FROM payment_types WHERE is_active=1 ORDER BY sort_order');
@@ -329,7 +342,8 @@ export async function registerMobileOrderRoutes(app: FastifyInstance) {
         remarks: p.remarks, created_by_name: p.created_by_name, lines: linesByPayment.get(Number(p.id)) ?? [],
       })),
       payment_types: types.map((t) => ({ id: num(t.id), type_name: t.type_name })),
-      page, per_page: perPage, total: num(n),
+      can_edit_mode: ctx.permissions.includes('payments.adjust'),
+      page, per_page: perPage, total: num(n), total_amount: totalAmount, internal_amount: internalAmount,
     });
   });
 

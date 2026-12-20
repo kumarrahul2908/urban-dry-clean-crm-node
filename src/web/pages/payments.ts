@@ -53,6 +53,18 @@ export function registerPaymentPages(app: FastifyInstance) {
     const total = int((await db.query<Row>(
       `SELECT COUNT(DISTINCT p.id) AS n FROM payments p LEFT JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = p.customer_id LEFT JOIN payment_transactions pt ON pt.payment_id = p.id WHERE ${whereSql}`, params))[0]!.n);
     const totalPages = Math.max(1, Math.ceil(total / perPage));
+    // Filtered list ka total (saare pages ka). Refund minus. Method filter ho to usi method ki lines; nahi to Own Use / Staff alag.
+    const idsSql = `SELECT DISTINCT p.id FROM payments p LEFT JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = p.customer_id LEFT JOIN payment_transactions pt ON pt.payment_id = p.id WHERE ${whereSql}`;
+    const sumSql = (typeCond: string) => `SELECT COALESCE(SUM(IF(p.payment_kind = 'Refund', -ptx.amount, ptx.amount)), 0) AS v
+       FROM payment_transactions ptx JOIN payments p ON p.id = ptx.payment_id JOIN payment_types ty ON ty.id = ptx.payment_type_id
+       WHERE p.id IN (${idsSql}) AND ${typeCond}`;
+    let listTotal = 0, listInternal = 0;
+    if (paymentTypeId) {
+      listTotal = flt((await db.query<Row>(sumSql('ptx.payment_type_id = ?'), [...params, paymentTypeId]))[0]!.v);
+    } else {
+      listTotal = flt((await db.query<Row>(sumSql("ty.type_name NOT IN ('Own Use','Staff')"), params))[0]!.v);
+      listInternal = flt((await db.query<Row>(sumSql("ty.type_name IN ('Own Use','Staff')"), params))[0]!.v);
+    }
     const offset = (page - 1) * perPage;
     const payments = await db.query<Row>(
       `SELECT DISTINCT p.id, p.payment_number, p.order_id, COALESCE(o.short_order_code, o.order_number) AS order_number, c.full_name AS customer_name,
@@ -64,10 +76,11 @@ export function registerPaymentPages(app: FastifyInstance) {
     if (payments.length) {
       const ids = payments.map((p) => Number(p.id));
       const ls = await db.query<Row>(
-        `SELECT pt.payment_id, pty.type_name, pt.amount, pt.reference_no FROM payment_transactions pt JOIN payment_types pty ON pty.id = pt.payment_type_id
+        `SELECT pt.id AS line_id, pt.payment_id, pty.type_name, pt.amount, pt.reference_no FROM payment_transactions pt JOIN payment_types pty ON pty.id = pt.payment_type_id
          WHERE pt.payment_id IN (${ids.map(() => '?').join(',')}) ORDER BY pt.id`, ids);
       for (const l of ls) (lines.get(Number(l.payment_id)) ?? lines.set(Number(l.payment_id), []).get(Number(l.payment_id))!).push(l);
     }
+    const canEditMode = ctx.can('payments.adjust');
     const paymentTypes = await db.query<Row>('SELECT id, type_name FROM payment_types WHERE is_active=1 ORDER BY sort_order');
     const money = await ctx.loadMoney();
     const u = (p: string) => ctx.baseUrl(p);
@@ -106,6 +119,8 @@ export function registerPaymentPages(app: FastifyInstance) {
 
 <div class="card">
   <div class="card-body">
+    <div class="mb-2 fw-bold">Total (${total} payments): ${raw(money(listTotal))}
+      ${listInternal > 0 ? html`<span class="badge bg-secondary ms-2 fw-normal">Own / Staff use ${raw(money(listInternal))} (total me nahi)</span>` : ''}</div>
     <div class="table-responsive udc-cards-wrap">
       <table class="udc-cards table table-hover table-sm">
         <thead><tr><th>Payment #</th><th>Order</th><th>Customer</th><th>Date</th><th>Kind</th><th>Method(s)</th><th class="text-end">Amount</th><th>Created By</th></tr></thead>
@@ -120,7 +135,8 @@ export function registerPaymentPages(app: FastifyInstance) {
             <td data-label="Kind"><span class="badge bg-${p.payment_kind === 'Refund' ? 'danger' : 'secondary'}">${p.payment_kind}</span></td>
             <td class="small" data-label="Method(s)">
               ${(lines.get(Number(p.id)) ?? []).map((l) => html`
-                <div>${l.type_name}: ${raw(money(l.amount))}${l.reference_no ? ' (' + l.reference_no + ')' : ''}</div>`)}
+                <div>${l.type_name}: ${raw(money(l.amount))}${l.reference_no ? ' (' + l.reference_no + ')' : ''}
+                ${canEditMode && l.type_name !== 'Wallet' ? html`<a href="#" class="ms-1 small js-mode-edit" data-line="${Number(l.line_id)}" data-cur="${l.type_name}" data-amt="${money(l.amount)}" data-pay="${p.payment_number}" title="Mode badlo"><i class="fa fa-pen"></i></a>` : ''}</div>`)}
             </td>
             <td class="text-end fw-bold" data-label="Amount">${raw(money(p.total_amount))}</td>
             <td data-label="Created By">${p.created_by_name === null || p.created_by_name === '' ? '—' : String(p.created_by_name)}</td>
@@ -131,6 +147,40 @@ export function registerPaymentPages(app: FastifyInstance) {
     ${pager(q, page, totalPages)}
   </div>
 </div>
+${canEditMode ? html`
+<div class="modal fade" id="modeModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h6 class="modal-title">Payment mode badlo</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <div class="small text-muted mb-2" id="modeInfo"></div>
+    <label class="form-label">Naya mode</label>
+    <select id="modeNew" class="form-select mb-2">
+      ${paymentTypes.filter((pt) => pt.type_name !== 'Wallet').map((pt) => html`<option value="${Number(pt.id)}">${pt.type_name}</option>`)}
+    </select>
+    <label class="form-label">Wajah (zaroori)</label>
+    <input type="text" id="modeReason" class="form-control" maxlength="200" placeholder="jaise: galat mode dala tha / ghar ke kapde">
+    <div class="text-danger small mt-2" id="modeErr"></div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-primary btn-sm" id="modeSave">Save</button></div>
+</div></div></div>
+<script>
+(function(){
+  var line=0, modal=null;
+  document.querySelectorAll('.js-mode-edit').forEach(function(a){ a.addEventListener('click', function(ev){
+    ev.preventDefault(); line=a.dataset.line;
+    document.getElementById('modeInfo').textContent = a.dataset.pay+' · '+a.dataset.amt+' · abhi: '+a.dataset.cur;
+    document.getElementById('modeReason').value=''; document.getElementById('modeErr').textContent='';
+    var sel=document.getElementById('modeNew'); for (var i=0;i<sel.options.length;i++){ if(sel.options[i].text===a.dataset.cur){ sel.selectedIndex=i; } }
+    modal = modal || new bootstrap.Modal(document.getElementById('modeModal')); modal.show();
+  });});
+  document.getElementById('modeSave').addEventListener('click', function(){
+    var fd=new FormData(); fd.append('csrf_token', ${raw(jsonEncode(ctx.csrfToken()))}); fd.append('line_id', line);
+    fd.append('payment_type_id', document.getElementById('modeNew').value); fd.append('reason', document.getElementById('modeReason').value);
+    fetch(${raw(jsonEncode(ctx.baseUrl('api/payment_mode_update.php')))}, {method:'POST', body: fd, credentials:'same-origin'})
+      .then(function(r){return r.json();}).then(function(d){ if(d.success){ location.reload(); } else { document.getElementById('modeErr').textContent=d.error||'Error'; } })
+      .catch(function(){ document.getElementById('modeErr').textContent='Network error'; });
+  });
+})();
+</script>` : ''}
 `);
   });
 
