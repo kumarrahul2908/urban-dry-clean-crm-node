@@ -179,8 +179,15 @@ ${raw(customerListStyle(u, jsonEncode, e))}
     const form: Row = {
       title: 'Mr', full_name: '', address: '', area: '', city: '', state: '', pincode: '', mobile: '', alt_mobile: '', email: '', membership_id: '',
       birthday: '', anniversary: '', remarks: '', home_delivery: 0, marketing_source: '', registration_source: 'Counter', discount_percent: 0,
-      price_list_id: '', communication_preference: 'SMS', gstin: '', referral_code: '',
+      price_list_id: '', communication_preference: 'WhatsApp', gstin: '', referral_code: '',
     };
+    // Prefill from a Lead (modules/leads): ?mobile=...&name=...
+    if (req.method !== 'POST') {
+      const q = req.query as Row;
+      const pm = String(q.mobile ?? '').replace(/\D+/g, '');
+      if (pm !== '') form.mobile = pm.slice(-10);
+      if (q.name !== undefined) form.full_name = clean(q.name);
+    }
     if (req.method === 'POST') {
       if (!ctx.csrfValid()) return csrfFail();
       for (const k of Object.keys(form)) form[k] = clean(body(ctx)[k]);
@@ -259,7 +266,7 @@ ${raw(customerListStyle(u, jsonEncode, e))}
           <div class="col-md-3">
             <label class="form-label">Communication Pref.</label>
             <select name="communication_preference" class="form-select">
-              ${options(['SMS', 'WhatsApp', 'Email', 'None'], form.communication_preference)}
+              ${options(['WhatsApp', 'SMS', 'Email', 'Never'], form.communication_preference)}
             </select>
           </div>
           <div class="col-md-3">
@@ -368,7 +375,7 @@ ${raw(customerAddScript(u, jsonEncode, e))}
           <div class="col-md-3">
             <label class="form-label">Communication Pref.</label>
             <select name="communication_preference" class="form-select">
-              ${options(['SMS', 'WhatsApp', 'Email', 'None'], form.communication_preference)}
+              ${options(['WhatsApp', 'SMS', 'Email', 'Never'], form.communication_preference)}
             </select>
           </div>
           <div class="col-md-3">
@@ -418,7 +425,7 @@ ${raw(customerEditScript(u, jsonEncode, e, { id }))}
     const money = await ctx.loadMoney();
     const orders = await db.query<Row>('SELECT o.*, os.status_label, os.color FROM orders o JOIN order_statuses os ON os.id=o.status_id WHERE o.customer_id=? ORDER BY o.order_date DESC LIMIT 50', [id]);
     const payments = await db.query<Row>('SELECT * FROM payments WHERE customer_id=? ORDER BY payment_date DESC LIMIT 50', [id]);
-    const outstandingTotal = (await db.query<Row>('SELECT COALESCE(SUM(due_amount),0) AS v FROM accounts_receivable WHERE customer_id=? AND due_amount>0', [id]))[0]!.v;
+    const outstandingTotal = (await db.query<Row>('SELECT COALESCE(SUM(due_amount),0) AS v FROM accounts_receivable WHERE customer_id=? AND due_amount>=1', [id]))[0]!.v;
     // days since this customer's last order (null = never ordered), shown as its own stat card
     const lastOrderInfo = await new CustomerSegments(db, ctx.fixedStoreId()).daysSinceLastOrder(id);
     const wb = (await db.query<Row>('SELECT balance FROM customer_wallet WHERE customer_id=?', [id]))[0]?.balance;

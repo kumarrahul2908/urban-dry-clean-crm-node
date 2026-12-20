@@ -301,7 +301,7 @@ ${raw(scanScript(u, jsonEncode, e, {}, [prefillLookup]))}
             <tr><th>Order</th><td><a href="${u('modules/orders/view.php?id=' + item.order_id)}">${item.short_order_code ?? item.order_number}</a></td></tr>
             <tr><th>Customer</th><td>${item.customer_name} (${item.customer_mobile})</td></tr>
             <tr><th>Service</th><td>${item.service_name}</td></tr>
-            <tr><th>Batch Weight / Rate</th><td>${String(item.batch_weight ?? '')} KG @ ${raw((await ctx.loadMoney())(item.batch_rate))}/kg <span class="text-muted small">(shared across all ${int(item.total_garments)} garments in this batch — not priced individually)</span></td></tr>
+            <tr><th>Batch Weight / Rate</th><td>${String(item.batch_weight ?? '')} KG @ ${raw((await ctx.loadMoney(), ctx.rate(item.batch_rate)))}/kg <span class="text-muted small">(shared across all ${int(item.total_garments)} garments in this batch — not priced individually)</span></td></tr>
             <tr><th>Due Date</th><td>${raw(ctx.date(item.due_date))}${!phpEmpty(item.due_time) ? raw(' at ' + ctx.date(item.due_time, 'h:i A')) : ''}</td></tr>
             <tr><th>Urgent Level</th><td>${item.urgent_level_name ? html`<span class="badge bg-danger">${item.urgent_level_name}</span>` : 'Normal'}</td></tr>
             <tr><th>Current Status</th><td><span class="badge bg-primary">${currentStatus}</span> <span class="text-muted small">(derived from this garment's own history, independent of the other ${int(item.total_garments) - 1} garments in the batch)</span></td></tr>

@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { WebText, forbiddenPage, webPage, type WebCtx } from '../context.js';
 import { flt, httpBuildQuery, int, numberFormat } from '../format.js';
+import { moneyRound } from '../../lib/php.js';
 import { e, html, jsonEncode, raw, type Raw } from '../html.js';
 import { layout } from '../layout.js';
 import { getSetting } from '../../services/settings.js';
@@ -275,7 +276,7 @@ export function registerPaymentPages(app: FastifyInstance) {
       if (info && info.mobile) {
         const shopName = (await getSetting(db, 'business_name', ctx.svc.env.APP_NAME)) ?? '';
         const message = `Dear ${info.full_name}, thank you for your order. Your order number ${shortOrderCode ?? info.order_number} with Amount `
-          + `${numberFormat(flt(info.grand_total), 2)}, is expected to be ready on ${ctx.date(info.due_date)}. Thanks ${shopName}.`;
+          + `${moneyRound(info.grand_total)}, is expected to be ready on ${ctx.date(info.due_date)}. Thanks ${shopName}.`;
         whatsappUrl = 'https://wa.me/' + String(info.mobile).replace(/\D+/g, '') + '?text=' + rawurlencode(message);
       }
       const out: Row = { success: true, order_id: result.order_id, order_number: shortOrderCode ?? result.order_number };

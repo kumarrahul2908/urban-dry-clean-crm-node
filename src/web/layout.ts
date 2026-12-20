@@ -23,6 +23,8 @@ const navSections = (workshopStaff: boolean): Record<string, NavItem[]> => ({
     ['WhatsApp Messages', 'fa-brands fa-whatsapp', 'modules/whatsapp/messages_list.php', 'billing.view'],
     ['WhatsApp Bulk Message', 'fa-bullhorn', 'modules/whatsapp/bulk.php', 'whatsapp.settings'],
     ['Due List', 'fa-indian-rupee-sign', 'modules/orders/due_list.php', 'billing.view'],
+    ['Leads', 'fa-user-plus', 'modules/leads/index.php', 'customers.view'],
+    ['Payment Screenshots', 'fa-image', 'modules/payment_screenshots/index.php', 'billing.view'],
     ['Customers', 'fa-users', 'modules/customers/list.php', 'customers.view'],
     ['Payments', 'fa-money-bill-wave', 'modules/payments/list.php', 'payments.collect'],
     ['Customer Wallet', 'fa-wallet', 'modules/payments/wallet.php', 'wallet.manage'],

@@ -172,7 +172,7 @@ export async function registerMobileWhatsAppChatRoutes(app: FastifyInstance) {
               (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
        FROM orders o JOIN order_statuses os ON os.id = o.status_id WHERE o.customer_id = ?
        ORDER BY (os.status_key IN ('delivered','cancelled')) ASC, o.id DESC LIMIT 4`, [customer.id]);
-    const due = (await db.query<Raw>("SELECT COALESCE(SUM(o.current_due), 0) AS d FROM orders o JOIN order_statuses os ON os.id = o.status_id WHERE o.customer_id = ? AND os.status_key <> 'cancelled' AND o.current_due > 0", [customer.id]))[0]!.d;
+    const due = (await db.query<Raw>("SELECT COALESCE(SUM(o.current_due), 0) AS d FROM orders o JOIN order_statuses os ON os.id = o.status_id WHERE o.customer_id = ? AND os.status_key <> 'cancelled' AND o.current_due >= 1", [customer.id]))[0]!.d;
     return ok({ customer: { id: num(customer.id), full_name: customer.full_name, mobile: customer.mobile }, orders, total_due: toFloat(due), ambiguous: false });
   }));
   both('POST', 'caller_lookup', authed('billing.view', async () => { throw new ApiError('method_not_allowed', 'Use GET.', 405); }));

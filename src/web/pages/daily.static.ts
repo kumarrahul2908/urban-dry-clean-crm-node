@@ -44,6 +44,10 @@ export const dailyStyle = (u: (p: string) => string, j: (v: unknown) => string, 
 .dd-date-display:focus-within { border-color: var(--udc-primary); box-shadow: 0 0 0 .2rem rgba(11,61,145,.12); }
 
 /* ---------- KPI strip ---------- */
+html { scroll-behavior: smooth; }
+a.dd-kpi { text-decoration: none; color: inherit; cursor: pointer; }
+a.dd-kpi:hover { box-shadow: 0 4px 14px rgba(22,35,61,.12); transform: translateY(-1px); }
+.dd-card[id] { scroll-margin-top: 70px; }
 .dd-kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: .75rem; }
 .dd-kpi {
   display: flex; align-items: center; gap: .7rem;

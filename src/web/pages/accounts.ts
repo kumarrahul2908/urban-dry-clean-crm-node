@@ -390,7 +390,7 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
   webPage(app, '/modules/accounts/outstanding', { auth: 'accounts.view' }, async (ctx, req) => {
     const q = req.query as Record<string, unknown>;
     const customerSearch = clean(q.customer), orderSearch = clean(q.order), dueDate = clean(q.due_date), ageingBucket = clean(q.ageing), minAmount = clean(q.min_amount);
-    let where = "ar.status = 'Open' AND ar.due_amount > 0.01";
+    let where = "ar.status = 'Open' AND ar.due_amount >= 1";
     const params: unknown[] = [];
     if (customerSearch !== '') { where += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; params.push(`%${customerSearch}%`, `%${customerSearch}%`); }
     if (orderSearch !== '') { where += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; params.push(`%${orderSearch}%`, `%${orderSearch}%`); }

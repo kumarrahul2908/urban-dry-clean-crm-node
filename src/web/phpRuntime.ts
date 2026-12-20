@@ -3,7 +3,7 @@ import { numberFormat as nf } from './format.js';
 import { e as esc, jsonEncode as je } from './html.js';
 
 export interface TplHelpers {
-  u: (p: string) => string; money: (v: unknown) => string; fdate: (v: unknown, fmt?: string) => string; fdatetime: (v: unknown, fmt?: string) => string;
+  u: (p: string) => string; money: (v: unknown) => string; rate: (v: unknown) => string; fdate: (v: unknown, fmt?: string) => string; fdatetime: (v: unknown, fmt?: string) => string;
   csrfField: () => string; csrfToken: () => string; can: (k: string) => boolean;
   isDeliveryManager?: () => boolean; fixedStoreId?: () => number | null; activeStoreId?: () => number | null;
   getSetting: (k: string, d?: any) => any; phpDate: (fmt: string, ts?: number) => string; strtotime?: (s: string) => number; time?: () => number;

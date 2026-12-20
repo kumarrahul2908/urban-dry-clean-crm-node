@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { addDays, dayMon } from '../../lib/dates.js';
+import { DRILL_METRICS, dashboardDrill } from '../../services/dashboardDrill.js';
+import { generateOverduePdf } from '../../services/overdueGarmentsPdf.js';
 import { wsScheduleData, wsScope } from '../../services/workshopScope.js';
-import { webPage, type WebCtx } from '../context.js';
+import { WebText, webPage, type WebCtx } from '../context.js';
 import { dMY, groupBy, qty } from '../format.js';
 import { html, jsonEncode, pf, raw, type Raw } from '../html.js';
 import { layout } from '../layout.js';
@@ -12,6 +14,68 @@ type Money = (v: unknown) => string;
 
 export function registerDashboardPages(app: FastifyInstance) {
   const { db } = app.services;
+
+  // ---- drill.php: the orders behind one dashboard number --------------------------------------------------
+  webPage(app, '/modules/dashboard/drill', { auth: 'dashboard.view' }, async (ctx, req) => {
+    const metric = String((req.query as Record<string, unknown>).metric ?? '');
+    if (!Object.hasOwn(DRILL_METRICS, metric)) return new WebText('Unknown dashboard card.', 404);
+    const fixed = ctx.fixedStoreId();
+    const data = await dashboardDrill.fetch(db, metric, fixed !== null ? [fixed] : null, ctx.today);
+    const money = await ctx.loadMoney();
+    const rows = data.rows;
+    const totalAmt = rows.reduce((a, r) => a + Number(r.grand_total), 0);
+    const isPickup = metric === 'pickup_pending';
+    const isOverdue = metric === 'overdue_garments';
+    const u = (p: string) => ctx.baseUrl(p);
+    return layout(ctx, { title: data.title }, html`
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+  <h4 class="mb-0">${data.title} <span class="badge bg-secondary">${rows.length}</span></h4>
+  <div class="d-flex gap-2 flex-wrap">
+    ${isOverdue ? html`<a class="btn btn-danger btn-sm" target="_blank" href="${u('modules/dashboard/overdue_pdf.php?mode=summary')}"><i class="fa-solid fa-file-pdf"></i> Summary PDF</a>
+      <a class="btn btn-danger btn-sm" target="_blank" href="${u('modules/dashboard/overdue_pdf.php?mode=details')}"><i class="fa-solid fa-file-pdf"></i> Details PDF</a>` : ''}
+    <a class="btn btn-outline-secondary btn-sm" href="${u('modules/dashboard/index.php')}">&larr; Dashboard</a>
+  </div>
+</div>
+<div class="card"><div class="card-body p-0"><div class="table-responsive">
+<table class="table table-sm table-hover mb-0 align-middle">
+  <thead class="table-light"><tr>
+    <th>${isPickup ? 'Pickup #' : 'Order'}</th><th>Customer</th><th>Mobile</th>${isOverdue ? html`<th>Garment</th>` : ''}<th>Status</th>
+    ${isOverdue ? html`<th class="text-end">Late (din)</th>` : !isPickup ? html`<th class="text-end">Amount</th><th class="text-end">Due</th>` : ''}
+    <th>${isPickup ? 'Pickup date' : 'Order date'}</th>${!isPickup ? html`<th>Due date</th>` : ''}
+  </tr></thead>
+  <tbody>
+  ${!rows.length ? html`<tr><td colspan="8" class="text-center text-muted py-4">Koi entry nahi.</td></tr>` : ''}
+  ${rows.map((r) => html`
+    <tr>
+      <td>${r.order_id ? html`<a href="${u('modules/orders/view.php?id=' + r.order_id)}">${r.order_number}</a>` : html`${r.order_number}`}</td>
+      <td>${r.customer_name}${r.pay_modes ? html`<div class="small text-success">Aaj mila: ${r.pay_modes}</div>` : ''}</td>
+      <td>${r.mobile}</td>
+      ${isOverdue ? html`<td>${r.garment}</td>` : ''}
+      <td><span class="badge" style="background:${r.status_color || '#6c757d'}">${r.status_label}</span></td>
+      ${isOverdue ? html`<td class="text-end text-danger fw-semibold">${Number(r.days_overdue)}</td>`
+        : !isPickup ? html`<td class="text-end">${money(r.grand_total)}</td>
+      <td class="text-end">${r.current_due > 0 ? money(r.current_due) : '-'}</td>` : ''}
+      <td>${r.date}</td>
+      ${!isPickup ? html`<td>${r.due_date ?? ''}</td>` : ''}
+    </tr>`)}
+  </tbody>
+  ${rows.length && !isPickup && !isOverdue ? html`<tfoot class="table-light"><tr><th colspan="4" class="text-end">Total</th><th class="text-end">${money(totalAmt)}</th><th class="text-end">${money(data.total_due)}</th><th colspan="2"></th></tr></tfoot>` : ''}
+</table></div></div></div>
+${rows.length >= 500 ? html`<p class="text-muted small mt-2">Sirf pehle 500 dikh rahe hain.</p>` : ''}`);
+  });
+
+  // ---- overdue_pdf.php --------------------------------------------------------------------------------------
+  webPage(app, '/modules/dashboard/overdue_pdf', { auth: 'dashboard.view' }, async (ctx, req) => {
+    const mode = String((req.query as Record<string, unknown>).mode ?? 'summary');
+    const fixed = ctx.fixedStoreId();
+    const result = await generateOverduePdf(db, mode, fixed !== null ? [fixed] : null, ctx.today, app.services.env.APP_NAME, app.services.env.APP_TIMEZONE);
+    if (!result.success || !result.file_path) return new WebText(result.error ?? 'PDF failed.', 500);
+    const { readFile, unlink } = await import('node:fs/promises');
+    const bytes = await readFile(result.file_path);
+    await unlink(result.file_path).catch(() => {});
+    const filename = `Overdue-Garments-${mode === 'details' ? 'Details' : 'Summary'}-${ctx.today}.pdf`;
+    return new WebText(bytes, 200, 'application/pdf', { 'Content-Disposition': `inline; filename="${filename}"`, 'Content-Length': String(bytes.length) });
+  });
 
   webPage(app, '/modules/dashboard/index', { auth: 'dashboard.view' }, async (ctx) => {
     const today = ctx.today;
@@ -48,11 +112,16 @@ export function registerDashboardPages(app: FastifyInstance) {
     const outForDelivery = await statusCount("s.status_key='out_for_delivery'");
     const deliveredToday = await scalar(`SELECT COUNT(*) FROM orders o JOIN order_statuses s ON s.id=o.status_id WHERE s.status_key='delivered' AND DATE(o.updated_at)=?${sf}`, [today, ...sfp]);
     const todaysSales = await scalar(`SELECT COALESCE(SUM(grand_total),0) FROM orders o WHERE DATE(order_date) = ?${sf}`, [today, ...sfp]);
-    const todaysCollection = await scalar(`SELECT COALESCE(SUM(p.total_amount),0) FROM payments p JOIN orders o ON o.id = p.order_id WHERE DATE(p.payment_date) = ?${sf}`, [today, ...sfp]);
-    const outstanding = await scalar(`SELECT COALESCE(SUM(ar.due_amount),0) FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id WHERE ar.due_amount > 0${sf}`, sfp);
+    const todaysCollection = await scalar(`SELECT COALESCE(SUM(p.total_amount),0) - COALESCE(SUM((SELECT SUM(x.amount) FROM payment_transactions x JOIN payment_types t ON t.id = x.payment_type_id WHERE x.payment_id = p.id AND t.type_name IN ('Own Use','Staff'))),0) FROM payments p JOIN orders o ON o.id = p.order_id WHERE DATE(p.payment_date) = ?${sf}`, [today, ...sfp]);
+    const outstanding = await scalar(`SELECT COALESCE(SUM(ar.due_amount),0) FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id WHERE ar.due_amount >= 1${sf}`, sfp);
     const [sfn, sfnp] = storeWhere('o', true);
     const pickupPending = await scalar(`SELECT COUNT(*) FROM pickup_orders po LEFT JOIN orders o ON o.id = po.order_id WHERE po.status IN ('Requested','Scheduled','Assigned')${sfn}`, sfnp);
     const deliveryPending = await scalar(`SELECT COUNT(*) FROM delivery_orders do_ JOIN orders o ON o.id = do_.order_id WHERE do_.status IN ('Pending','Assigned','Out for Delivery')${sf}`, sfp);
+
+    const overdueGarments = await dashboardDrill.overdueGarmentCount(db, allowed, today);
+    const dueTodayCount = await dashboardDrill.dueOrderCount(db, allowed, today);
+    const dueTomorrowCount = await dashboardDrill.dueOrderCount(db, allowed, addDays(today, 1));
+    const outstandingDelivered = await dashboardDrill.outstandingAmount(db, allowed, true);
 
     // ---- chart data
     const salesRows = await db.query<Row>(`SELECT DATE(order_date) d, COALESCE(SUM(grand_total),0) total FROM orders o WHERE order_date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)${sf} GROUP BY DATE(order_date) ORDER BY d`, sfp);
@@ -66,7 +135,7 @@ export function registerDashboardPages(app: FastifyInstance) {
     }
     const svcRows = await db.query<Row>(`SELECT s.service_name, COUNT(oi.id) cnt FROM order_items oi JOIN services s ON s.id = oi.service_id JOIN orders o ON o.id = oi.order_id WHERE 1=1${sf} GROUP BY s.id ORDER BY cnt DESC LIMIT 8`, sfp);
     const statusRows = await db.query<Row>(`SELECT os.status_label, os.color, COUNT(o.id) cnt FROM order_statuses os LEFT JOIN orders o ON o.status_id = os.id${sf} GROUP BY os.id ORDER BY os.sort_order`, sfp);
-    const payRows = await db.query<Row>(`SELECT pt.type_name, COALESCE(SUM(ptx.amount),0) total FROM payment_transactions ptx JOIN payment_types pt ON pt.id = ptx.payment_type_id JOIN payments p ON p.id = ptx.payment_id JOIN orders o ON o.id = p.order_id WHERE p.payment_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)${sf} GROUP BY pt.id ORDER BY total DESC`, sfp);
+    const payRows = await db.query<Row>(`SELECT pt.type_name, COALESCE(SUM(ptx.amount),0) total FROM payment_transactions ptx JOIN payment_types pt ON pt.id = ptx.payment_type_id JOIN payments p ON p.id = ptx.payment_id JOIN orders o ON o.id = p.order_id WHERE p.payment_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY) AND pt.type_name NOT IN ('Own Use','Staff')${sf} GROUP BY pt.id ORDER BY total DESC`, sfp);
     const topGarments = await db.query<Row>(
       `SELECT garment_name, SUM(qty) AS qty FROM (
          SELECT g.garment_name, oi.quantity AS qty FROM order_items oi JOIN garments g ON g.id = oi.garment_id JOIN orders o ON o.id = oi.order_id
@@ -97,21 +166,25 @@ export function registerDashboardPages(app: FastifyInstance) {
        WHERE o.due_date < ? AND os.status_key NOT IN ('delivered','cancelled') AND oi.item_status NOT IN ('Delivered','Damaged','Missing')${sf}
        ORDER BY store_name, o.due_date, o.order_number, oi.id`, [today, today, ...sfp]);
 
-    const cards: [string, unknown, string, string][] = [
-      ["Today's Orders", todaysOrders, 'fa-cart-shopping', '#0b3d91'],
-      ['Pending Orders', pendingOrders, 'fa-hourglass-half', '#6c757d'],
-      ['Processing', processing, 'fa-industry', '#fd7e14'],
-      ['QC Pending', qcPending, 'fa-magnifying-glass', '#ffc107'],
-      ['Rework', reworkCount, 'fa-rotate-left', '#dc3545'],
-      ['Ready', readyCount, 'fa-circle-check', '#20c997'],
-      ['Packed', packedCount, 'fa-box', '#0dcaf0'],
-      ['Out for Delivery', outForDelivery, 'fa-truck', '#6610f2'],
-      ['Delivered Today', deliveredToday, 'fa-house-circle-check', '#198754'],
-      ["Today's Sales", money(todaysSales), 'fa-chart-line', '#0b3d91'],
-      ["Today's Collection", money(todaysCollection), 'fa-money-bill-wave', '#00b4d8'],
-      ['Outstanding', money(outstanding), 'fa-triangle-exclamation', '#dc3545'],
-      ['Pickup Pending', pickupPending, 'fa-house-signal', '#6f42c1'],
-      ['Delivery Pending', deliveryPending, 'fa-truck-fast', '#fd7e14'],
+    const cards: [string, unknown, string, string, string][] = [
+      ["Today's Orders", todaysOrders, 'fa-cart-shopping', '#0b3d91', 'todays_orders'],
+      ['Pending Orders', pendingOrders, 'fa-hourglass-half', '#6c757d', 'pending'],
+      ['Processing', processing, 'fa-industry', '#fd7e14', 'processing'],
+      ['QC Pending', qcPending, 'fa-magnifying-glass', '#ffc107', 'qc_pending'],
+      ['Rework', reworkCount, 'fa-rotate-left', '#dc3545', 'rework'],
+      ['Ready', readyCount, 'fa-circle-check', '#20c997', 'ready'],
+      ['Packed', packedCount, 'fa-box', '#0dcaf0', 'packed'],
+      ['Out for Delivery', outForDelivery, 'fa-truck', '#6610f2', 'out_for_delivery'],
+      ['Delivered Today', deliveredToday, 'fa-house-circle-check', '#198754', 'delivered_today'],
+      ["Today's Sales", money(todaysSales), 'fa-chart-line', '#0b3d91', 'todays_sales'],
+      ["Today's Collection", money(todaysCollection), 'fa-money-bill-wave', '#00b4d8', 'todays_collection'],
+      ['Outstanding (Total)', money(outstanding), 'fa-triangle-exclamation', '#dc3545', 'outstanding'],
+      ['Outstanding (Delivered, Payment Baaki)', money(outstandingDelivered), 'fa-hand-holding-dollar', '#a61e4d', 'outstanding_delivered'],
+      ['Pickup Pending', pickupPending, 'fa-house-signal', '#6f42c1', 'pickup_pending'],
+      ['Delivery Pending', deliveryPending, 'fa-truck-fast', '#fd7e14', 'delivery_pending'],
+      ['Due Today', dueTodayCount, 'fa-calendar-day', '#e8590c', 'due_today'],
+      ['Due Tomorrow', dueTomorrowCount, 'fa-calendar-plus', '#1c7ed6', 'due_tomorrow'],
+      ['Overdue Garments', overdueGarments, 'fa-clock', '#b02a37', 'overdue_garments'],
     ];
 
     const col = (rows: Row[], k: string) => rows.map((r) => r[k]);
@@ -119,13 +192,15 @@ export function registerDashboardPages(app: FastifyInstance) {
 <style>.chart-card canvas{max-height:280px;}</style>
 ${dueSection('Going out today', dMY(today), dueToday, 'No orders are due today.', 'primary', ctx, money)}${dueSection('Going out tomorrow', dMY(tomorrow), dueTomorrow, 'No orders are due tomorrow.', 'info', ctx, money)}${overdueSection(overdueRows, ctx)}
 
-${cards.map(([label, value, icon, color]) => html`
+${cards.map(([label, value, icon, color, metricKey]) => html`
   <div class="col-6 col-md-4 col-xl-3">
+    <a href="${ctx.baseUrl('modules/dashboard/drill.php?metric=' + metricKey)}" class="text-decoration-none d-block" title="Click: list dekhein">
     <div class="stat-card" style="background:${color};">
       <i class="fa-solid ${icon} stat-icon"></i>
       <div class="stat-value">${String(value)}</div>
       <div class="stat-label">${label}</div>
     </div>
+    </a>
   </div>`)}
 
 <div class="col-lg-8">

@@ -231,7 +231,7 @@ ${raw(orderListStyle(u, jsonEncode, e))}
     const rows = await db.query<Row>(
       `SELECT ar.order_id, ar.due_amount, ar.total_amount, ar.paid_amount, ar.due_date, o.short_order_code, o.order_number, os.status_label, c.full_name AS customer_name, c.mobile
        FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id JOIN order_statuses os ON os.id = o.status_id JOIN customers c ON c.id = ar.customer_id
-       WHERE ar.status = 'Open' AND ar.due_amount > 0.01 ORDER BY ar.due_date ASC, ar.due_amount DESC`);
+       WHERE ar.status = 'Open' AND ar.due_amount >= 1 ORDER BY ar.due_date ASC, ar.due_amount DESC`);
     const totalDue = rows.reduce((s, r) => s + flt(r.due_amount), 0);
     const paymentTypes = await db.query<Row>('SELECT id, type_name FROM payment_types WHERE is_active=1 ORDER BY sort_order');
 
@@ -632,7 +632,7 @@ ${cancelled && receivableStatus === 'Refund Due' ? html`
               <tr>
                 <td class="udc-card-head udc-card-title">${it.service_name}</td>
                 <td class="text-end">${String(it.weight)} KG</td>
-                <td class="text-end" data-label="Rate/KG">${raw(money(it.weight_rate))}/kg</td>
+                <td class="text-end" data-label="Rate/KG">${raw(ctx.rate(it.weight_rate))}/kg</td>
                 <td class="text-end" data-label="Garments">${int(it.quantity)}</td>
                 <td class="text-end fw-bold udc-card-total" data-label="Total">${raw(money(it.total))}</td>
               </tr>`)}
@@ -671,7 +671,7 @@ ${cancelled && receivableStatus === 'Refund Due' ? html`
               </div></td>
               <td class="text-end" data-label="Quantity">${it.weight !== null ? String(it.weight) : String(it.quantity)}</td>
               <td data-label="Unit">${it.weight !== null ? 'KG' : it.unit}</td>
-              <td class="text-end" data-label="Rate">${it.weight !== null ? raw(money(it.weight_rate) + '/kg') : raw(money(it.unit_price))}</td>
+              <td class="text-end" data-label="Rate">${it.weight !== null ? raw(ctx.rate(it.weight_rate) + '/kg') : raw(ctx.rate(it.unit_price))}</td>
               <td class="text-end" data-label="Subtotal">${raw(money(it.subtotal))}</td>
               <td class="text-end" data-label="Discount">${raw(money(it.discount))}</td>
               <td class="text-end" data-label="Tax">${raw(money(it.tax))}</td>
@@ -1413,7 +1413,7 @@ ${raw(invoiceStyle({ isDefaultA4, isThermal, widthMm, heightMm }))}
         <td>${it.service_name}</td>
         <td class="right">${it.weight !== null ? String(it.weight) : String(it.quantity)}</td>
         <td>${it.unit}</td>
-        <td class="right">${it.weight !== null ? raw(money(it.weight_rate)) : raw(money(it.unit_price))}</td>
+        <td class="right">${it.weight !== null ? raw(ctx.rate(it.weight_rate)) : raw(ctx.rate(it.unit_price))}</td>
         <td class="right">${raw(money(it.discount))}</td>
         ${invOn('show_tax_breakdown') ? html`
         <td class="right">${String(it.tax_percent)}%</td>

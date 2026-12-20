@@ -4,7 +4,7 @@ import type { Services } from '../app.js';
 import { parseCookies, serializeCookie } from './cookies.js';
 import { Raw } from './html.js';
 import { formatDate, formatDatetime } from './format.js';
-import { numberFormat2 } from '../lib/php.js';
+import { numberFormat0, rateNumber } from '../lib/php.js';
 import { todayIn } from '../lib/dates.js';
 import type { SessionData } from './session.js';
 
@@ -47,7 +47,9 @@ export class WebCtx {
     return (a) => this.money(a);
   }
   /** format_currency() */
-  money(amount: unknown): string { return `${(this.symbol ?? 'Rs.').replace(/[<>"'&]/g, '')} ${numberFormat2(parseFloat(String(amount ?? '')) || 0)}`; }
+  money(amount: unknown): string { return `${(this.symbol ?? 'Rs.').replace(/[<>"'&]/g, '')} ${numberFormat0(parseFloat(String(amount ?? '')) || 0)}`; }
+  /** format_rate(): unit rates keep their paise (12.5 stays 12.50). */
+  rate(amount: unknown): string { return `${(this.symbol ?? 'Rs.').replace(/[<>"'&]/g, '')} ${rateNumber(amount)}`; }
   /** format_date() / format_datetime() in APP_TIMEZONE */
   date(v: unknown, fmt?: string): string { return formatDate(v, this.svc.env.APP_TIMEZONE, fmt); }
   datetime(v: unknown, fmt?: string): string { return formatDatetime(v, this.svc.env.APP_TIMEZONE, fmt); }

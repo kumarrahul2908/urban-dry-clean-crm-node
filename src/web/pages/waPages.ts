@@ -120,7 +120,7 @@ export function registerWaPages(app: FastifyInstance) {
             `SELECT g.garment_name, s.service_name, pli.piece_rate, pli.weight_rate FROM price_list_items pli JOIN garments g ON g.id = pli.garment_id JOIN services s ON s.id = pli.service_id
              WHERE pli.price_list_id = ? AND (pli.piece_rate > 0 OR pli.weight_rate > 0) ORDER BY s.sort_order, g.garment_name LIMIT 30`, [priceListId]);
           const money = await ctx.loadMoney();
-          const lines = rates.map((r) => `${r.garment_name} (${r.service_name}): ` + (toFloat(r.weight_rate) > 0 ? money(r.weight_rate) + '/kg' : money(r.piece_rate)));
+          const lines = rates.map((r) => `${r.garment_name} (${r.service_name}): ` + (toFloat(r.weight_rate) > 0 ? ctx.rate(r.weight_rate) + '/kg' : ctx.rate(r.piece_rate)));
           const text = `Dear ${customer.full_name}, here is our current rate list:\n${lines.join('\n')}\nThanks, ${(await ctx.setting('business_name', ctx.svc.env.APP_NAME)) ?? ''}.`;
           const result = await whatsapp.sendDirectReply(customerId, customer.mobile, text, when(ctx).userId);
           success = result.success ? 'Rate list sent.' : null;

@@ -47,6 +47,7 @@ import { registerMobileQcRoutes } from './routes/mobile/qc.js';
 import { registerMobileFulfillmentRoutes } from './routes/mobile/fulfillment.js';
 import { registerMobileWorkshopRoutes } from './routes/mobile/workshop.js';
 import { registerMobileWhatsAppRoutes } from './routes/mobile/whatsapp.js';
+import { registerMobileDec2026Routes } from './routes/mobile/dec2026.js';
 import { registerWebRoutes } from './web/routes.js';
 import { registerWhatsAppWebhook } from './routes/whatsappWebhook.js';
 import { WhatsAppService, type InvoicePdfGenerator } from './services/whatsappService.js';
@@ -238,6 +239,7 @@ export async function buildApp(services: Services, tenancy?: { install(app: Fast
   await app.register(registerMobileFulfillmentRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileWorkshopRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileWhatsAppRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileDec2026Routes, { prefix: '/api/mobile' });
   await app.register(registerWhatsAppWebhook);
   await app.register(registerWebRoutes);
   return app;

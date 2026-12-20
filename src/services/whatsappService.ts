@@ -3,7 +3,8 @@ import { copyFile, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/p
 import { dirname, extname, join, basename } from 'node:path';
 import type { Db } from '../db/pool.js';
 import type { Crypto } from '../lib/crypto.js';
-import { numberFormat2, phpEmpty } from '../lib/php.js';
+import { moneyRound, phpEmpty } from '../lib/php.js';
+import { leadService } from './leadService.js';
 import { datetimeIn, dMonY } from '../lib/tzFormat.js';
 import { todayIn } from '../lib/dates.js';
 import { getSetting } from './settings.js';
@@ -407,9 +408,9 @@ export class WhatsAppService {
         customer_name: name === '' || name === '0' ? 'Customer' : name,
         invoice_number: number,
         order_number: phpStr(order.short_order_code ?? order.order_number),
-        grand_total: numberFormat2(Number(order.grand_total)),
-        total_paid: numberFormat2(Number(order.total_paid)),
-        current_due: numberFormat2(Math.max(0, Number(order.current_due))),
+        grand_total: moneyRound(order.grand_total),
+        total_paid: moneyRound(order.total_paid),
+        current_due: moneyRound(Math.max(0, Number(order.current_due))),
         due_date: order.due_date ? dMonY(String(order.due_date)) : '-',
       };
       let paramOrder: unknown[] = [];
@@ -485,7 +486,7 @@ export class WhatsAppService {
       const values: Record<string, string> = {
         order_number: orders.map((o) => phpStr(phpEmpty(o.short_order_code) ? o.order_number : o.short_order_code)).join(', '),
         challan_number: challanNumber,
-        grand_total: numberFormat2(orders.reduce((a, o) => a + (parseFloat(phpStr(o.grand_total)) || 0), 0)),
+        grand_total: moneyRound(orders.reduce((a, o) => a + (parseFloat(phpStr(o.grand_total)) || 0), 0)),
       };
       if (template && !phpEmpty(template.provider_template_name) && paramOrder.length > 0) {
         mode = 'template';
@@ -544,7 +545,7 @@ export class WhatsAppService {
     let mode: string | null = null;
     let result: SendResult;
     const values: Record<string, string> = {
-      bill_number: phpStr(bill.bill_number), bill_to: billTo, grand_total: numberFormat2(parseFloat(phpStr(bill.grand_total)) || 0),
+      bill_number: phpStr(bill.bill_number), bill_to: billTo, grand_total: moneyRound(bill.grand_total),
       due_date: bill.due_date ? WhatsAppService.dmySlash(bill.due_date) : '-',
     };
     if (!upload.success) {
@@ -748,6 +749,8 @@ export class WhatsAppService {
       const customerId = await this.matchCustomerByPhone(fromNumber);
       await this.db.execute("INSERT INTO whatsapp_messages (phone_number, customer_id, direction, message_type, message_text, media_url, provider_message_id, status) VALUES (?, ?, 'inbound', ?, ?, ?, ?, 'received')",
         [fromNumber, customerId, messageType, messageText, mediaId, providerMessageId]);
+      // Unknown number (no customer in the CRM) -> a lead.
+      if (!customerId && messageType !== 'reaction') await leadService.record(this.db, fromNumber, 'whatsapp_message', this.opts.timezone);
     } catch (e) { this.log(`WhatsAppService::logInboundMessage failed: ${(e as Error).message}`); }
   }
 
@@ -779,6 +782,9 @@ export class WhatsAppService {
       }
       // Staff push: when it starts ringing, and when an incoming call ends unanswered.
       const missed = event === 'terminate' && incoming && text.includes('Missed');
+      // Unknown number calling on WhatsApp -> a lead. Recorded once, when the call ENDS:
+      // unanswered = missed call, answered = call (ringing alone is not counted, or one missed call would count twice).
+      if (incoming && event === 'terminate') await leadService.record(this.db, phone, missed ? 'whatsapp_missed_call' : 'whatsapp_call', this.opts.timezone);
       if (incoming && (event !== 'terminate' || missed)) return { phone, title: missed ? 'Missed WhatsApp call' : 'Incoming WhatsApp call', body: label };
     } catch (e) { this.log(`WhatsAppService::logCallEvent failed: ${(e as Error).message}`); }
     return null;

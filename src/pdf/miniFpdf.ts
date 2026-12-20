@@ -19,8 +19,17 @@ const TO_UNICODE = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincm
 interface FontRef { key: string; index: number; widths: number[]; baseFont: string }
 
 export class MiniFpdf {
-  readonly w = 595.28 / K;
-  readonly h = 841.89 / K;
+  readonly w: number;
+  readonly h: number;
+  private readonly mediaBox: string;
+  /** orientation 'P' (default, A4 portrait) or 'L' (A4 landscape). */
+  constructor(orientation: 'P' | 'L' = 'P') {
+    const [pw, ph] = orientation === 'L' ? [841.89, 595.28] : [595.28, 841.89];
+    this.w = pw / K; this.h = ph / K;
+    this.mediaBox = `[0 0 ${pw} ${ph}]`;
+  }
+  /** SetAutoPageBreak(): this subset never breaks automatically; callers add pages themselves, so this is a no-op kept for call parity. */
+  setAutoPageBreak(_auto: boolean, _margin = 0) { /* no-op */ }
   private lMargin = 15;
   private tMargin = 15;
   private rMargin = 15;
@@ -226,7 +235,7 @@ export class MiniFpdf {
 
     put('%PDF-1.3\n');
     newObj(1);
-    put(`<</Type /Pages\n/Kids [${this.pages.map((_, i) => `${pageObj(i)} 0 R`).join(' ')}]\n/Count ${nPages}\n/MediaBox [0 0 595.28 841.89]\n>>\nendobj\n`);
+    put(`<</Type /Pages\n/Kids [${this.pages.map((_, i) => `${pageObj(i)} 0 R`).join(' ')}]\n/Count ${nPages}\n/MediaBox ${this.mediaBox}\n>>\nendobj\n`);
     this.pages.forEach((content, i) => {
       newObj(pageObj(i));
       put(`<</Type /Page\n/Parent 1 0 R\n/Resources ${resObj} 0 R\n/Contents ${pageObj(i) + 1} 0 R>>\nendobj\n`);

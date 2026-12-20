@@ -1,5 +1,5 @@
 import type { Db } from '../db/pool.js';
-import { numberFormat2, phpEmpty } from '../lib/php.js';
+import { moneyRound, phpEmpty } from '../lib/php.js';
 import { getSetting } from './settings.js';
 import type { OrderHooks } from './hooks.js';
 import type { WhatsAppService } from './whatsappService.js';
@@ -16,7 +16,7 @@ export function whatsappOrderHooks(db: Db, wa: WhatsAppService, appName: string,
         const c = (await db.query<{ mobile: string | null; full_name: string }>('SELECT mobile, full_name FROM customers WHERE id = ?', [customerId]))[0];
         if (c && !phpEmpty(c.mobile)) {
           await wa.enqueue(customerId, orderId, c.mobile as string, 'order_confirmation',
-            { customer_name: c.full_name, order_number: orderNumber, grand_total: numberFormat2(Number(grandTotal)), business_name: await business() },
+            { customer_name: c.full_name, order_number: orderNumber, grand_total: moneyRound(grandTotal), business_name: await business() },
             `order_confirmation:${orderId}`);
         }
       } catch (e) {

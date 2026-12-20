@@ -5,6 +5,8 @@ import { jsonEncode } from './html.js';
 import { WebRedirect, WebText, webPage } from './context.js';
 import { registerAuthPages, postLoginRedirect } from './pages/auth.js';
 import { registerDashboardPages } from './pages/dashboard.js';
+import { registerLeadPages } from './pages/leads.js';
+import { registerPaymentScreenshotPages } from './pages/paymentScreenshots.js';
 import { registerCustomerPages } from './pages/customers.js';
 import { registerCustomerPortPages } from './pages/customerPorts.js';
 import { registerDailyDashboard } from './pages/dailyDashboard.js';
@@ -69,6 +71,8 @@ export async function registerWebRoutes(app: FastifyInstance) {
   registerAuthPages(app);
   registerLandingPages(app);
   registerDashboardPages(app);
+  registerLeadPages(app);
+  registerPaymentScreenshotPages(app);
   registerDailyDashboard(app);
   registerCustomerPages(app);
   registerCustomerPortPages(app);
