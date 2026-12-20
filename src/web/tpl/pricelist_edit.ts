@@ -5,7 +5,7 @@ import type { TplHelpers } from '../phpRuntime.js';
 export const tplPricelistEdit = (v: Record<string, any>, h: TplHelpers): string => {
   const { categories, categoryFilter, garments, id, items, nameCounts, priceList, search, services, taxes, universalItems, universalServicesAvailable } = v;
   const query = v._GET ?? {}; void query;
-  const { money, u } = h;
+  const { money, rate, u } = h;
   let out = '';
   out += `<div class="col-12 d-flex justify-content-between align-items-start flex-wrap gap-2">
   <div>
@@ -285,7 +285,7 @@ export const tplPricelistEdit = (v: Record<string, any>, h: TplHelpers): string 
       out += `</td>
               <td data-label="Billing Unit">/ Kg</td>
               <td class="text-end" data-label="Rate / Kg">`;
-      out += S((T(cmp(flt((u?.weight_rate ?? null)), 0, '>')) ? money((u?.weight_rate ?? null)) : '<span class="text-muted fst-italic">Not Configured</span>'));
+      out += S((T(cmp(flt((u?.weight_rate ?? null)), 0, '>')) ? rate((u?.weight_rate ?? null)) : '<span class="text-muted fst-italic">Not Configured</span>'));
       out += `</td>
               <td data-label="Tax">`;
       out += S((T((u?.tax_name ?? null)) ? (S((S((S(e((u?.tax_name ?? null))) + S(' ('))) + S(e(S((u?.tax_percent ?? null)))))) + S('%)')) : '—'));

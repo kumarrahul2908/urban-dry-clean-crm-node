@@ -165,15 +165,15 @@ export function registerGarmentPages(app: FastifyInstance) {
     }
     // array_unique(array_merge(keys)) keeps the first occurrence; PHP int keys become ints
     const allListIds = [...new Set([...rateOrder, ...uniOrder])].map((k) => Number(k));
-    const money = await ctx.loadMoney();
+    const money = await ctx.loadMoney(); const rate = (v: unknown): string => ctx.rate(v);
     const unconfigured = '<span class="text-muted fst-italic">Not Configured</span>';
     const formatRateOrUnconfigured = (r: Row): string => {
       if (r.billing_unit === 'weight') {
         if (r.weight_rate === null || flt(r.weight_rate) === 0) return unconfigured;
-        return money(r.weight_rate) + ' / Kg';
+        return rate(r.weight_rate) + ' / Kg';
       }
       if (flt(r.piece_rate) === 0 && r.weight_rate === null) return unconfigured;
-      return money(r.piece_rate) + ' / Pc';
+      return rate(r.piece_rate) + ' / Pc';
     };
     const h = await tplHelpers(ctx, { formatRateOrUnconfigured });
     return layout(ctx, { title: 'Garment Details' }, raw(tplGarmentsView({ allListIds, garment, id, ratesByList, universalByList }, h)));

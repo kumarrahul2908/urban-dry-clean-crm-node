@@ -55,6 +55,13 @@ export function isNumeric(v: unknown): boolean {
   return /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/.test(v);
 }
 
+/** PHP number_format($n, 0) after round(): nearest rupee (money_round() / the new format_currency()). */
+export const numberFormat0 = (n: number): string => phpRound(n, 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+/** money_round(): nearest rupee, no symbol. */
+export const moneyRound = (v: unknown): string => numberFormat0(toFloat(v));
+/** format_rate() minus the symbol: whole rupees stay whole, 12.5 keeps its paise. */
+export const rateNumber = (v: unknown): string => { const x = phpRound(toFloat(v), 2); return x === Math.floor(x) ? numberFormat0(x) : numberFormat2(x); };
+
 /** PHP number_format($n, 2). */
 export const numberFormat2 = (n: number): string =>
   phpRound(n, 2).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

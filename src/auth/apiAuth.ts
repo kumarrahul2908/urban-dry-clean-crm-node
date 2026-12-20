@@ -55,7 +55,7 @@ export class ApiAuth {
   async validateToken(rawToken: string): Promise<UserContext | null> {
     if (!rawToken) return null;
     const rows = await this.db.query<UserRow & { token_id: number; expires_at: string; revoked_at: string | null }>(
-      `SELECT t.id AS token_id, t.expires_at, t.revoked_at, u.*, r.role_name
+      `SELECT t.id AS token_id, t.expires_at, t.revoked_at, u.*, r.role_name, TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS lock_secs
        FROM api_tokens t JOIN users u ON u.id = t.user_id JOIN roles r ON r.id = u.role_id
        WHERE t.token_hash = ? LIMIT 1`,
       [sha256(rawToken)],
@@ -65,7 +65,7 @@ export class ApiAuth {
     if (row.revoked_at !== null) return null;
     if (parseUtcDatetime(row.expires_at) <= this.now()) return null;
     if (!row.is_active) return null;
-    if (row.locked_until && parseUtcDatetime(row.locked_until) > this.now()) return null;
+    if (row.locked_until && Number(row.lock_secs) > 0) return null; // compared in SQL: locked_until is in the session (IST) time zone
 
     try {
       await this.db.execute('UPDATE api_tokens SET last_used_at = NOW() WHERE id = ?', [row.token_id]);

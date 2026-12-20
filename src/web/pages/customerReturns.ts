@@ -29,9 +29,11 @@ export function registerCustomerReturnPages(app: FastifyInstance) {
       if (!ctx.csrfValid()) return csrfFail();
       const f = ctx.files.photo;
       const ids = ([] as unknown[]).concat(b['item_ids[]'] ?? b.item_ids ?? []).map((x) => int(x));
-      const res = await returns.createReturn(orderId, ids, int(b.reason_id), String(b.note ?? ''), f ? { buffer: f.buffer } : null, ctx.data.user_id ?? 0, req.ip);
+      const qtyMap: Record<number, number> = {};
+      for (const [k, v] of Object.entries(b)) { const m = /^qty\[(\d+)\]$/.exec(k); if (m) qtyMap[Number(m[1])] = int(v); }
+      const res = await returns.createReturn(orderId, ids, int(b.reason_id), String(b.note ?? ''), f ? { buffer: f.buffer } : null, ctx.data.user_id ?? 0, req.ip, qtyMap);
       if (res.success) {
-        ctx.flashSet('success', res.count + ' garment return ho kar Rework queue mein chala gaya.');
+        ctx.flashSet('success', res.unprocessed ? res.count + ' garment "bina process wapas" record ho gaya.' : res.count + ' garment return ho kar Rework queue mein chala gaya.');
         return new WebRedirect('modules/orders/returns.php');
       }
       ctx.flashSet('danger', res.errors.join(' '));
@@ -62,6 +64,9 @@ export function registerCustomerReturnPages(app: FastifyInstance) {
           <label class="d-flex align-items-center gap-2 border rounded p-2 mb-1">
             <input type="checkbox" name="item_ids[]" value="${int(it.id)}" class="form-check-input mt-0">
             <span>${it.garment_name} <span class="text-muted small">- ${it.service_name} (${it.billing_unit === 'weight' ? String(it.weight) + ' kg' : int(it.quantity) + ' pc'})</span></span>
+            ${it.billing_unit !== 'weight' && (it.weight === null || it.weight === undefined) && parseFloat(String(it.quantity)) >= 2 && Math.abs(parseFloat(String(it.quantity)) - Math.round(parseFloat(String(it.quantity)))) < 0.001 ? html`
+              <span class="ms-auto small d-flex align-items-center gap-1">Kitne pc wapas?
+                <input type="number" name="qty[${int(it.id)}]" value="${int(it.quantity)}" min="1" max="${int(it.quantity)}" class="form-control form-control-sm" style="width:70px"></span>` : ''}
           </label>`)}
       </div>
       <div class="mb-3">
@@ -79,7 +84,7 @@ export function registerCustomerReturnPages(app: FastifyInstance) {
         <label class="form-label fw-semibold">Photo <span class="text-muted fw-normal">(optional)</span></label>
         <input type="file" name="photo" class="form-control" accept="image/jpeg,image/png,image/webp" capture="environment">
       </div>
-      <p class="text-muted small">Select kiye garments Rework queue mein jayenge (Rework &rarr; QC &rarr; Ready &rarr; Packed &rarr; dobara delivery). Order ka amount aur payment wahi rahega.</p>
+      <p class="text-muted small">Select kiye garments (partial pc ho to wahi pc) Rework queue mein jayenge; "Unprocessed" reason par garment Rework me nahi jata, sirf record hota hai (Rework &rarr; QC &rarr; Ready &rarr; Packed &rarr; dobara delivery). Order ka amount aur payment wahi rahega.</p>
       <button class="btn btn-danger"><i class="fa-solid fa-rotate-left me-1"></i>Return Register Karein</button>
     </form>`}
   </div></div>

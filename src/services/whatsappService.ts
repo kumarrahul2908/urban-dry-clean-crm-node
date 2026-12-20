@@ -1,9 +1,12 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, basename } from 'node:path';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { Db } from '../db/pool.js';
 import type { Crypto } from '../lib/crypto.js';
-import { numberFormat2, phpEmpty } from '../lib/php.js';
+import { moneyRound, phpEmpty } from '../lib/php.js';
+import { leadService } from './leadService.js';
 import { datetimeIn, dMonY } from '../lib/tzFormat.js';
 import { todayIn } from '../lib/dates.js';
 import { getSetting } from './settings.js';
@@ -32,7 +35,12 @@ export const MEDIA_EXT: Record<string, string> = {
   'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr', 'application/pdf': 'pdf',
 };
 /** Variables a bulk template body may use; each is filled per customer at send time. */
-export const BULK_VARIABLES: Record<string, string> = { customer_name: 'Rahul', business_name: 'Urban Dry Clean' };
+export const BULK_VARIABLES: Record<string, string> = { customer_name: 'Rahul', business_name: 'Urban Dry Clean', due_amount: '1,500.00', order_numbers: 'A0123, A0150' };
+/** Variables only the due segments can fill (a template using them can't go to other segments). */
+export const DUE_ONLY_VARIABLES = ['due_amount', 'order_numbers'];
+const DUE_QR_TEMPLATE = 'payment_reminder_qr';
+const DUE_QR_BODY = 'Namaste {{1}}, aapke Urban Dry Clean order {{2}} ka Rs {{3}} payment baaki hai. Upar diye QR se payment kar sakte hain. Agar aap payment kar chuke hain to kripya payment ka screenshot yahan share kar dein. Dhanyavaad.';
+const imgPath = (name: string) => fileURLToPath(new URL(`../../public/assets/img/${name}`, import.meta.url));
 
 const phpStr = (v: unknown): string => (v === null || v === undefined || v === false ? '' : v === true ? '1' : String(v));
 const mbSubstr255 = (s: string) => Array.from(s).slice(0, 255).join('');
@@ -407,9 +415,9 @@ export class WhatsAppService {
         customer_name: name === '' || name === '0' ? 'Customer' : name,
         invoice_number: number,
         order_number: phpStr(order.short_order_code ?? order.order_number),
-        grand_total: numberFormat2(Number(order.grand_total)),
-        total_paid: numberFormat2(Number(order.total_paid)),
-        current_due: numberFormat2(Math.max(0, Number(order.current_due))),
+        grand_total: moneyRound(order.grand_total),
+        total_paid: moneyRound(order.total_paid),
+        current_due: moneyRound(Math.max(0, Number(order.current_due))),
         due_date: order.due_date ? dMonY(String(order.due_date)) : '-',
       };
       let paramOrder: unknown[] = [];
@@ -485,7 +493,7 @@ export class WhatsAppService {
       const values: Record<string, string> = {
         order_number: orders.map((o) => phpStr(phpEmpty(o.short_order_code) ? o.order_number : o.short_order_code)).join(', '),
         challan_number: challanNumber,
-        grand_total: numberFormat2(orders.reduce((a, o) => a + (parseFloat(phpStr(o.grand_total)) || 0), 0)),
+        grand_total: moneyRound(orders.reduce((a, o) => a + (parseFloat(phpStr(o.grand_total)) || 0), 0)),
       };
       if (template && !phpEmpty(template.provider_template_name) && paramOrder.length > 0) {
         mode = 'template';
@@ -544,7 +552,7 @@ export class WhatsAppService {
     let mode: string | null = null;
     let result: SendResult;
     const values: Record<string, string> = {
-      bill_number: phpStr(bill.bill_number), bill_to: billTo, grand_total: numberFormat2(parseFloat(phpStr(bill.grand_total)) || 0),
+      bill_number: phpStr(bill.bill_number), bill_to: billTo, grand_total: moneyRound(bill.grand_total),
       due_date: bill.due_date ? WhatsAppService.dmySlash(bill.due_date) : '-',
     };
     if (!upload.success) {
@@ -606,7 +614,7 @@ export class WhatsAppService {
       examples.push(name === 'business_name' ? businessName : BULK_VARIABLES[name]!);
       return `{{${order.length}}}`;
     });
-    if (unknown) return { success: false, error: 'Sirf {customer_name} aur {business_name} variables allowed hain.' };
+    if (unknown) return { success: false, error: 'Sirf {customer_name}, {business_name}, {due_amount} aur {order_numbers} variables allowed hain.' };
     if (/^\{\{\d+\}\}/.test(metaBody) || /\{\{\d+\}\}\s*$/.test(metaBody)) {
       return { success: false, error: 'Meta ke rule ke hisaab se message variable se shuru ya khatam nahi ho sakta - pehle/baad mein kuch text likhein (jaise "Namaste {customer_name}, ... Dhanyavaad").' };
     }
@@ -660,7 +668,7 @@ export class WhatsAppService {
   }
 
   /** Bulk send: queues one template message per recipient (the cron worker sends them); only WhatsApp opt-in customers; the template must be Meta-approved. */
-  async startBulkCampaign(nameIn: string, templateId: number, segmentKey: string | null, customerIds: number[], storeId: number | null, userId: number): Promise<{ success: boolean; error: string | null; queued?: number; skipped?: number; no_optin?: number; campaign_id?: number | null }> {
+  async startBulkCampaign(nameIn: string, templateId: number, segmentKey: string | null, customerIds: number[], storeId: number | null, userId: number, excludeIds: number[] = []): Promise<{ success: boolean; error: string | null; queued?: number; skipped?: number; no_optin?: number; campaign_id?: number | null }> {
     const name = nameIn.trim();
     if (name === '') return { success: false, error: 'Campaign ka naam likhein.' };
     const template = (await this.db.query<Row>("SELECT * FROM notification_templates WHERE id = ? AND channel = 'WhatsApp' AND is_active = 1", [templateId]))[0];
@@ -669,21 +677,36 @@ export class WhatsAppService {
     if (phpEmpty(template.provider_template_name)) {
       return { success: false, error: `Ye template abhi Meta se approve nahi hua (status: ${phpEmpty(template.meta_status) ? 'unknown' : template.meta_status}). Approve hone ke baad hi bulk bhej sakte hain.` };
     }
+    let paramNames: unknown[] = [];
+    try { const pp = JSON.parse(phpStr(template.template_param_order)); if (Array.isArray(pp)) paramNames = pp; } catch { /* [] */ }
+    const usesDueVars = DUE_ONLY_VARIABLES.some((v) => paramNames.includes(v));
+    const dueSegment = segmentKey === 'due_15_days' || segmentKey === 'due_30plus_days';
+    const ids = [...new Set(customerIds.map((x) => Math.trunc(Number(x)) || 0).filter((x) => x !== 0))];
+    if (usesDueVars && !dueSegment && !(ids.length && !segmentKey)) {
+      return { success: false, error: 'Is template me due amount/order number hai - ye sirf "Due ... din" segments ya chune hue customers (jinka delivered due ho) ko bheja ja sakta hai.' };
+    }
+    if (usesDueVars && dueSegment && ids.length) return { success: false, error: 'Due segment ke saath alag se customers mat chunein.' };
     const recipients = new Map<number, Row>();
     if (segmentKey) {
       if (!Object.prototype.hasOwnProperty.call(CustomerSegments.available, segmentKey)) return { success: false, error: 'Segment galat hai.' };
       for (const r of await new CustomerSegments(this.db).resolve(segmentKey, storeId)) recipients.set(Number(r.id), r);
+      // the app lists the segment's customers pre-selected; any un-ticked come back here.
+      for (const x of excludeIds.map((v) => Math.trunc(Number(v)) || 0)) recipients.delete(x);
     }
     let noOptin = 0;
-    const ids = [...new Set(customerIds.map((x) => Math.trunc(Number(x)) || 0).filter((x) => x !== 0))];
-    if (ids.length) {
+    if (ids.length && usesDueVars) {
+      // hand-picked customers + a due template: amount/orders = their open dues on DELIVERED orders (sirf bina mobile wale skip)
+      const found = new Set<number>();
+      for (const r of await new CustomerSegments(this.db).dueAfterDelivery(0, null, storeId, ids)) { recipients.set(Number(r.id), r); found.add(Number(r.id)); }
+      noOptin = ids.filter((x) => !found.has(x)).length;
+    } else if (ids.length) {
       const ph = ids.map(() => '?').join(',');
       for (const c of await this.db.query<Row>(`SELECT id, full_name, mobile, communication_preference FROM customers WHERE id IN (${ph}) AND is_active = 1`, ids)) {
-        if (phpStr(c.communication_preference) !== 'WhatsApp' || phpEmpty(c.mobile)) { noOptin++; continue; }
+        if (phpEmpty(c.mobile)) { noOptin++; continue; } // preference kuch bhi ho (Never bhi) -- sab ko jaata hai
         recipients.set(Number(c.id), c);
       }
     }
-    if (!recipients.size) return { success: false, error: 'Koi eligible customer nahi mila (WhatsApp opt-in wale customers hi jaate hain).', no_optin: noOptin };
+    if (!recipients.size) return { success: false, error: 'Koi eligible customer nahi mila (bina mobile number wale customers skip hote hain).', no_optin: noOptin };
     const account = await this.resolveAccountForStore(storeId);
     if (!account) return { success: false, error: 'WhatsApp account configure nahi hai.' };
 
@@ -697,10 +720,62 @@ export class WhatsAppService {
     let queued = 0, skipped = 0;
     const biz = phpStr(await getSetting(this.db, 'business_name', this.opts.appName));
     for (const [cid, r] of recipients) {
-      const res = await this.enqueue(cid, null, phpStr(r.mobile), template.template_key, { customer_name: phpStr(r.full_name), business_name: biz }, `campaign:${campaignId ?? 'none'}:customer:${cid}`, campaignId);
+      const res = await this.enqueue(cid, null, phpStr(r.mobile), template.template_key, { customer_name: phpStr(r.full_name), business_name: biz, due_amount: phpStr(r.due_amount ?? ''), order_numbers: phpStr(r.order_numbers ?? '') }, `campaign:${campaignId ?? 'none'}:customer:${cid}`, campaignId);
       if (res.success && !res.duplicate) queued++; else skipped++;
     }
     return { success: true, error: null, queued, skipped, no_optin: noOptin, campaign_id: campaignId };
+  }
+
+  // ---- payment-due reminder WITH the UPI QR image ---------------------------------------------------------
+  /** Submits the image-header reminder template to Meta (sample image = the QR itself) and records our row. */
+  async submitDueReminderQrTemplate(): Promise<{ success: boolean; status?: string | null; error: string | null }> {
+    const account = await this.resolveAccountForStore(null);
+    if (!account) return { success: false, error: 'No WhatsApp account is configured.' };
+    let config: WaConfig;
+    try { config = this.decryptAccountConfig(account); } catch { return { success: false, error: 'Could not read the stored credentials.' }; }
+    if (phpEmpty(config.waba_id)) return { success: false, error: 'No WABA ID saved for this account yet.' };
+    const result = await this.provider.createDocumentTemplate(config, DUE_QR_TEMPLATE, 'en', 'UTILITY', DUE_QR_BODY, ['Rahul', 'A0123', '1,500.00'], imgPath('payment_qr.jpg'), 'image/jpeg', 'IMAGE');
+    try {
+      const exists = (await this.db.query<Row>("SELECT id FROM notification_templates WHERE template_key = ? AND channel = 'WhatsApp' LIMIT 1", [DUE_QR_TEMPLATE]))[0];
+      if (!exists) {
+        // provider_template_name set now: sendDueReminderWithQr() tries it and quietly falls back to the plain reminder while Meta has not approved it.
+        await this.db.execute("INSERT INTO notification_templates (template_key, channel, subject, body, provider_template_name, language, template_param_order, is_active, meta_status) VALUES (?, 'WhatsApp', NULL, ?, ?, 'en', ?, 1, ?)",
+          [DUE_QR_TEMPLATE, DUE_QR_BODY.replace('{{1}}', '{customer_name}').replace('{{2}}', '{order_number}').replace('{{3}}', '{due_amount}'), DUE_QR_TEMPLATE, JSON.stringify(['customer_name', 'order_number', 'due_amount']), result.status ?? 'PENDING']);
+      }
+    } catch (e) { this.log('submitDueReminderQrTemplate row insert failed: ' + (e as Error).message); }
+    return result;
+  }
+
+  /**
+   * Sends the due reminder as the image-header template (QR on top). 'tried' false = this path is not available at all
+   * (no template row / no account) so the caller should use the plain queued reminder.
+   */
+  async sendDueReminderWithQr(customerId: number, orderId: number | null, mobile: string, _customerName: string, orderNumber: string, amount: string, eventRef: string): Promise<{ success: boolean; duplicate: boolean; error: string | null; tried: boolean }> {
+    const noTry = { success: false, duplicate: false, error: null, tried: false };
+    const template = (await this.db.query<Row>("SELECT * FROM notification_templates WHERE template_key = ? AND channel = 'WhatsApp' AND is_active = 1 AND provider_template_name IS NOT NULL LIMIT 1", [DUE_QR_TEMPLATE]))[0];
+    let img = imgPath('payment_qr_policy.jpg'); // QR + No Cash Policy (Hindi/English) banner
+    if (!existsSync(img)) img = imgPath('payment_qr.jpg');
+    if (!template || !existsSync(img)) return noTry;
+    const account = await this.resolveAccountForStore(null);
+    if (!account) return noTry;
+    let config: WaConfig;
+    try { config = this.decryptAccountConfig(account); } catch { return noTry; }
+
+    const tag = `[${eventRef}]`;
+    const dup = Number(Object.values((await this.db.query<Row>("SELECT COUNT(*) AS n FROM notification_logs WHERE template_key = ? AND status = 'sent' AND message LIKE ?", [DUE_QR_TEMPLATE, tag + '%']))[0] ?? { n: 0 })[0]);
+    if (dup > 0) return { success: true, duplicate: true, error: null, tried: true };
+
+    const toNumber = WhatsAppService.normalizePhoneNumber(mobile);
+    const upload = await this.provider.uploadMedia(config, img, 'image/jpeg');
+    if (!upload.success) return { success: false, duplicate: false, error: 'Media upload failed: ' + upload.error, tried: true };
+    const params = ["Sir/Ma'am", orderNumber, amount]; // naam ki jagah Sir/Ma'am (polite greeting)
+    const result = await this.provider.sendTemplate(config, toNumber, template.provider_template_name, phpEmpty(template.language) ? 'en' : template.language, params, { id: upload.media_id ?? '', type: 'image' });
+    try {
+      await this.db.execute("INSERT INTO notification_logs (customer_id, order_id, user_id, template_key, channel, recipient, message, status, provider, provider_message_id, error_message) VALUES (?, ?, NULL, ?, 'WhatsApp', ?, ?, ?, 'meta', ?, ?)",
+        [customerId, orderId, DUE_QR_TEMPLATE, toNumber, `${tag} Due reminder + QR: order ${orderNumber} Rs ${amount}`, result.success ? 'sent' : 'failed', result.provider_message_id ?? null, result.success ? null : (result.error ?? 'Send failed')]);
+    } catch (e) { this.log('due QR log failed: ' + (e as Error).message); }
+    await this.logOutboundMessage(toNumber, 'template', '[image] ' + DUE_QR_BODY.replace('{{1}}', params[0]!).replace('{{2}}', orderNumber).replace('{{3}}', amount) + ' (QR image ke saath)', null, result.provider_message_id ?? null, result.success ? 'sent' : 'failed');
+    return { success: result.success, duplicate: false, error: result.error ?? null, tried: true };
   }
 
   // ---- two-way message log (whatsapp_messages) ---------------------------------------------------------
@@ -748,6 +823,8 @@ export class WhatsAppService {
       const customerId = await this.matchCustomerByPhone(fromNumber);
       await this.db.execute("INSERT INTO whatsapp_messages (phone_number, customer_id, direction, message_type, message_text, media_url, provider_message_id, status) VALUES (?, ?, 'inbound', ?, ?, ?, ?, 'received')",
         [fromNumber, customerId, messageType, messageText, mediaId, providerMessageId]);
+      // Unknown number (no customer in the CRM) -> a lead.
+      if (!customerId && messageType !== 'reaction') await leadService.record(this.db, fromNumber, 'whatsapp_message', this.opts.timezone);
     } catch (e) { this.log(`WhatsAppService::logInboundMessage failed: ${(e as Error).message}`); }
   }
 
@@ -779,6 +856,9 @@ export class WhatsAppService {
       }
       // Staff push: when it starts ringing, and when an incoming call ends unanswered.
       const missed = event === 'terminate' && incoming && text.includes('Missed');
+      // Unknown number calling on WhatsApp -> a lead. Recorded once, when the call ENDS:
+      // unanswered = missed call, answered = call (ringing alone is not counted, or one missed call would count twice).
+      if (incoming && event === 'terminate') await leadService.record(this.db, phone, missed ? 'whatsapp_missed_call' : 'whatsapp_call', this.opts.timezone);
       if (incoming && (event !== 'terminate' || missed)) return { phone, title: missed ? 'Missed WhatsApp call' : 'Incoming WhatsApp call', body: label };
     } catch (e) { this.log(`WhatsAppService::logCallEvent failed: ${(e as Error).message}`); }
     return null;

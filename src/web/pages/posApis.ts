@@ -85,7 +85,7 @@ export function registerPosApis(app: FastifyInstance) {
     if (!customerId) return json({ success: false, message: 'Customer required.' }, 400);
     const customer = (await db.query<Row>('SELECT c.*, pl.price_list_name FROM customers c LEFT JOIN price_lists pl ON pl.id = c.price_list_id WHERE c.id = ? AND c.is_active = 1', [customerId]))[0];
     if (!customer) return json({ success: false, message: 'Customer not found or inactive.' }, 404);
-    const outstanding = num((await db.query<Row>('SELECT COALESCE(SUM(due_amount),0) AS s FROM accounts_receivable WHERE customer_id = ? AND due_amount > 0', [customerId]))[0]!.s);
+    const outstanding = num((await db.query<Row>('SELECT COALESCE(SUM(due_amount),0) AS s FROM accounts_receivable WHERE customer_id = ? AND due_amount >= 1', [customerId]))[0]!.s);
     const walletBalance = await wallet.getBalance(customerId);
     let resolvedId: number | null = null;
     let resolvedName: string | null = null;

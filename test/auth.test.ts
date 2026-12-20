@@ -41,7 +41,7 @@ describe('AuthService.verifyCredentials', () => {
   });
   it('rejects locked account', async () => {
     const future = new Date(Date.now() + 5 * 60000).toISOString().slice(0, 19).replace('T', ' ');
-    const { svc } = setup(await baseUser({ locked_until: future }));
+    const { svc } = setup(await baseUser({ locked_until: future, lock_secs: 300 }));
     const r = await svc.verifyCredentials('rahul', 'pw', null);
     expect(r.message).toMatch(/^Account locked\. Try again in [56] minute/);
   });

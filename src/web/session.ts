@@ -39,8 +39,28 @@ export class WebSessionStore {
     await this.db.execute('DELETE FROM web_sessions WHERE id = ?', [hash(rawId)]);
   }
 
+  /** Ends every session of a user (password change/reset, deactivation); `exceptRawId` keeps the caller's own session. */
+  async destroyForUser(userId: number, exceptRawId?: string | null): Promise<number> {
+    if (exceptRawId) return (await this.db.execute('DELETE FROM web_sessions WHERE user_id = ? AND id <> ?', [userId, hash(exceptRawId)])).affectedRows;
+    return (await this.db.execute('DELETE FROM web_sessions WHERE user_id = ?', [userId])).affectedRows;
+  }
+
   /** Housekeeping for a cron: sessions idle for longer than `maxIdleSeconds`. */
   async purge(maxIdleSeconds: number): Promise<number> {
     return (await this.db.execute('DELETE FROM web_sessions WHERE last_activity < ?', [Math.floor(Date.now() / 1000) - maxIdleSeconds])).affectedRows;
+  }
+
+  /** Anonymous rows (login/forgot pages hold a CSRF token) are only needed for a few minutes. */
+  async purgeAnonymous(maxIdleSeconds: number): Promise<number> {
+    return (await this.db.execute('DELETE FROM web_sessions WHERE user_id IS NULL AND last_activity < ?', [Math.floor(Date.now() / 1000) - maxIdleSeconds])).affectedRows;
+  }
+
+  private lastPurge = 0;
+  /** Cheap opportunistic cleanup (the app has no scheduler for this): at most once every 10 minutes per process, never blocks the request. */
+  maybePurge(maxIdleSeconds: number): void {
+    const now = Date.now();
+    if (now - this.lastPurge < 600_000) return;
+    this.lastPurge = now;
+    void (async () => { await this.purge(maxIdleSeconds); await this.purgeAnonymous(3600); })().catch(() => undefined);
   }
 }

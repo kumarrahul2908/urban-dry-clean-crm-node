@@ -98,15 +98,15 @@ export function registerPricelistPages(app: FastifyInstance) {
       if ((counts[g.garment_name] ?? 1) > 1) label += ' (' + (g.category_name || 'Uncategorized') + ')';
       return label;
     };
-    const money = await ctx.loadMoney();
+    const money = await ctx.loadMoney(); const rate = (v: unknown): string => ctx.rate(v);
     const nc = '<span class="text-muted fst-italic">Not Configured</span>';
     const formatRateOrUnconfigured = (r: Row): string => {
       if (r.billing_unit === 'weight') {
         if (r.weight_rate === null || toFloat(r.weight_rate) === 0) return nc;
-        return money(r.weight_rate);
+        return rate(r.weight_rate);
       }
       if (toFloat(r.piece_rate) === 0 && r.weight_rate === null) return nc;
-      return money(r.piece_rate);
+      return rate(r.piece_rate);
     };
     const h = await tplHelpers(ctx, { formatRateOrUnconfigured, garmentDisplayLabel });
     return layout(ctx, { title: 'Manage Rates: ' + priceList.price_list_name }, raw(tplPricelistEdit({

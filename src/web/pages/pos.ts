@@ -147,6 +147,9 @@ ${raw(posStyle(u, jsonEncode, h))}
             <input type="number" id="deliveryCharge" class="form-control form-control-sm" value="${String(defaultDeliveryCharge)}" min="0" step="0.01">
           </div>
           <div class="col-12">
+            ${ctx.roleName() === 'Admin' || ctx.roleName() === 'Super Admin' ? html`
+            <label class="form-label small">Order Date (back date) <span class="text-muted">— khali = aaj</span></label>
+            <input type="date" id="orderBackDate" class="form-control form-control-sm mb-2" max="${ctx.today}">` : ''}
             <label class="form-label small">Order Notes</label>
             <textarea id="orderNotes" class="form-control form-control-sm" rows="2"></textarea>
           </div>
@@ -504,6 +507,9 @@ ${raw(laundryPickerScript(u, jsonEncode, h))}
         <hr>
         <div id="coSummary"></div>
         <hr>
+        ${ctx.roleName() === 'Admin' || ctx.roleName() === 'Super Admin' ? html`
+        <label class="form-label small">Order Date (back date) <span class="text-muted">— khali = aaj</span></label>
+        <input type="date" id="coBackDate" class="form-control form-control-sm mb-2" max="${ctx.today}">` : ''}
         <label class="form-label small">Advance / Payment</label>
         <div class="row g-2">
           <div class="col-6"><select id="coPaymentType" class="form-select form-select-sm">${paymentTypes.map((pt) => html`<option value="${pt.id}">${pt.type_name}</option>`)}</select></div>

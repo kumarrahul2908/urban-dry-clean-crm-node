@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { hashPassword } from '../../lib/password.js';
 import { phpEmpty, toInt } from '../../lib/php.js';
+import { revokeAccess } from '../authActions.js';
 import { WebRedirect, WebText, webPage, type WebCtx } from '../context.js';
 import { limitError } from '../../tenancy/limits.js';
 import { raw } from '../html.js';
@@ -18,7 +19,12 @@ export function registerAdminUsersPage(app: FastifyInstance) {
   const { db, audit } = app.services;
   webPage(app, '/modules/admin/users', { auth: 'users.manage' }, async (ctx, req) => {
     const errors: string[] = [];
-    const roles = await db.query<Row>('SELECT id, role_name FROM roles ORDER BY id');
+    // Deliberate fix vs PHP: only a Super Admin may hand out the Super Admin role or touch a Super Admin's account;
+    // otherwise any `users.manage` holder could promote themselves (or take over an owner by resetting their password).
+    const isSuper = ctx.roleName() === 'Super Admin';
+    const roles = (await db.query<Row>('SELECT id, role_name FROM roles ORDER BY id')).filter((r) => isSuper || r.role_name !== 'Super Admin');
+    const targetIsSuper = async (uid: number) => !isSuper && uid > 0
+      && (await db.query<Row>("SELECT 1 AS x FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND r.role_name = 'Super Admin'", [uid])).length > 0;
     const stores = await db.query<Row>('SELECT id, store_name FROM stores WHERE is_active = 1 ORDER BY store_name');
     const workshopsList = await db.query<Row>('SELECT id, workshop_name FROM workshops WHERE is_active = 1 ORDER BY workshop_name');
     const sessionUser = Number(ctx.data.user_id);
@@ -46,6 +52,7 @@ export function registerAdminUsersPage(app: FastifyInstance) {
         if (action === 'create') { const lim = await limitError(db, 'users'); if (lim) errors.push(lim); }
         if (action === 'create' && Buffer.byteLength(password) < 8) errors.push('Password must be at least 8 characters.');
         if (action === 'update' && password !== '' && Buffer.byteLength(password) < 8) errors.push('New password must be at least 8 characters (leave blank to keep the current password).');
+        if (action === 'update' && await targetIsSuper(userId)) errors.push('Only a Super Admin can change a Super Admin account.');
         if (action === 'update' && userId === sessionUser && !isActive) errors.push('You cannot deactivate your own account while logged in as it.');
         if (!errors.length) {
           try {
@@ -65,6 +72,7 @@ export function registerAdminUsersPage(app: FastifyInstance) {
                 if (password !== '') { sql += ', password_hash=?'; params.push(await hashPassword(password)); }
                 sql += ' WHERE id = ?'; params.push(userId);
                 await db.execute(sql, params);
+                if (password !== '' || !isActive) await revokeAccess(ctx.svc, userId, userId === sessionUser ? ctx.sid : null);
                 await audit.record({ action: 'edit', module: 'users', recordId: String(userId),
                   oldValue: { role_id: old.role_id, store_id: old.store_id, workshop_id: old.workshop_id ?? null, is_active: old.is_active },
                   newValue: { role_id: roleId, store_id: storeId, workshop_id: workshopId, is_active: isActive, password_changed: password !== '' }, userId: actorId, ip: req.ip });
@@ -79,11 +87,13 @@ export function registerAdminUsersPage(app: FastifyInstance) {
       } else if (action === 'toggle_active') {
         const userId = toInt(p.user_id);
         if (userId === sessionUser) ctx.flashSet('danger', 'You cannot deactivate your own account.');
+        else if (await targetIsSuper(userId)) ctx.flashSet('danger', 'Only a Super Admin can change a Super Admin account.');
         else {
           const row = (await db.query<Row>('SELECT is_active, full_name FROM users WHERE id = ?', [userId]))[0];
           if (row) {
             const ns = row.is_active ? 0 : 1;
             await db.execute('UPDATE users SET is_active = ? WHERE id = ?', [ns, userId]);
+            if (!ns) await revokeAccess(ctx.svc, userId, null);
             await audit.record({ action: 'edit', module: 'users', recordId: String(userId), oldValue: { is_active: row.is_active }, newValue: { is_active: ns }, userId: actorId, ip: req.ip });
             ctx.flashSet('success', `${ns ? 'Activated' : 'Deactivated'} "${row.full_name}".`);
           }

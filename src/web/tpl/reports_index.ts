@@ -3,7 +3,7 @@
 import { S, T, add, cmp, copy, count, e, elvis, entries, flt, int, looseEq, mod, num, phpEmpty, toArray, values } from '../phpRuntime.js';
 import type { TplHelpers } from '../phpRuntime.js';
 export const tplReportsIndex = (v: Record<string, any>, h: TplHelpers): string => {
-  const { advanceDeposits, byGarment, byService, byStatus, collections, dateFrom, dateTo, deliveredOrders, deliveredTotal, newCustomers, op, orderStats, overdueCount, paidStatus, qcResult, returningCustomers, topCustomers, totalCollected, totalRefunded, urgentCount } = v;
+  const { advanceDeposits, byGarment, byService, byStatus, collections, dateFrom, dateTo, deliveredOrders, deliveredTotal, newCustomers, op, orderStats, overdueCount, paidStatus, qcResult, returningCustomers, topCustomers, totalCollected, totalRefunded, urgentCount, internalUse } = v;
   const query = v._GET ?? {}; void query;
   const { money, u } = h;
   let out = '';
@@ -120,7 +120,13 @@ export const tplReportsIndex = (v: Record<string, any>, h: TplHelpers): string =
     out += S(money(amt));
     out += `</td></tr>`;
     }
-  out += `</table>
+  out += `</table>`;
+  if (internalUse && internalUse.size > 0) {
+    out += `<div class="small text-muted">Own / Staff use (collection me nahi gina): `;
+    for (const [m, a] of entries(internalUse)) out += `<span class="badge bg-secondary me-1">${e(m)} ${S(money(a))}</span>`;
+    out += `</div>`;
+  }
+  out += `
       </div></div>
     </div>
     <div class="col-md-6">

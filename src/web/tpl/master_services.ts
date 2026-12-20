@@ -4,7 +4,7 @@ import type { TplHelpers } from '../phpRuntime.js';
 export const tplServices = (v: Record<string, any>, h: TplHelpers): string => {
   const { page, rows, search, taxes, totalPages } = v;
   const query = v._GET ?? {}; void query;
-  const { money, u } = h;
+  const { money, rate, u } = h;
   let out = '';
   out += `<div class="col-12">
   <div class="card">
@@ -53,7 +53,7 @@ export const tplServices = (v: Record<string, any>, h: TplHelpers): string => {
     out += e(ucfirst((r?.billing_unit ?? null)));
     out += `</span></td>
               <td data-label="Flat Rate (per KG)">`;
-    out += S((T(((r?.flat_weight_rate ?? null) !== null)) ? (S(money((r?.flat_weight_rate ?? null))) + S(' / kg')) : '<span class="text-muted small">Per-garment pricing</span>'));
+    out += S((T(((r?.flat_weight_rate ?? null) !== null)) ? (S(rate((r?.flat_weight_rate ?? null))) + S(' / kg')) : '<span class="text-muted small">Per-garment pricing</span>'));
     out += `</td>
               <td data-label="Sort Order">`;
     out += e(S((r?.sort_order ?? null)));

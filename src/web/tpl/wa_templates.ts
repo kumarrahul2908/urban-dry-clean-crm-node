@@ -51,7 +51,7 @@ export const tplWaTemplates = (v: Record<string, any>, h: TplHelpers): string =>
             <td data-label="">
               <button type="button" class="btn btn-sm btn-outline-primary"
                 onclick='editTemplate(`;
-      out += S(jsonEncode(t));
+      out += S(jsonEncode(t).replace(/&/g, '\\u0026').replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/'/g, '\\u0027')); // JSON_HEX_*: the value sits inside a single-quoted onclick attribute
       out += `)'>Edit</button>
               <form method="POST" class="d-inline" onsubmit="return confirm('Delete this template?');">
                 `;

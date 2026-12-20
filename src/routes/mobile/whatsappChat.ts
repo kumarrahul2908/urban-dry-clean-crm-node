@@ -137,10 +137,20 @@ export async function registerMobileWhatsAppChatRoutes(app: FastifyInstance) {
       if (!r.success) throw new ApiError('sync_failed', r.error ?? '', 502);
       return ok({ updated: r.updated, templates: await bulkTemplates() });
     }
+    if (action === 'preview') {
+      const seg = String(raw.segment ?? '');
+      if (!Object.prototype.hasOwnProperty.call(CustomerSegments.available, seg)) throw new ApiError('invalid_request', 'Segment galat hai.', 422);
+      const store = !phpEmpty(raw.store_id) ? toInt(raw.store_id) : null;
+      const recipients = (await new CustomerSegments(db).resolve(seg, store)).map((r) => ({
+        id: Number(r.id), name: String(r.full_name ?? ''), mobile: String(r.mobile ?? ''), due_amount: r.due_amount ?? null, order_numbers: r.order_numbers ?? null,
+      }));
+      return ok({ recipients });
+    }
     if (action === 'send') {
       const store = !phpEmpty(raw.store_id) ? toInt(raw.store_id) : null;
       const ids = Array.isArray(raw.customer_ids) ? raw.customer_ids.map((x: unknown) => toInt(x)) : [];
-      const r = await whatsapp.startBulkCampaign(String(raw.campaign_name ?? ''), toInt(raw.template_id), !phpEmpty(raw.segment) ? String(raw.segment) : null, ids, store, ctx.id);
+      const excl = Array.isArray(raw.exclude_ids) ? raw.exclude_ids.map((x: unknown) => toInt(x)) : [];
+      const r = await whatsapp.startBulkCampaign(String(raw.campaign_name ?? ''), toInt(raw.template_id), !phpEmpty(raw.segment) ? String(raw.segment) : null, ids, store, ctx.id, excl);
       if (!r.success) throw new ApiError('send_failed', r.error ?? '', 422);
       return ok({ queued: r.queued, skipped: r.skipped, no_optin: r.no_optin });
     }
@@ -172,7 +182,7 @@ export async function registerMobileWhatsAppChatRoutes(app: FastifyInstance) {
               (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
        FROM orders o JOIN order_statuses os ON os.id = o.status_id WHERE o.customer_id = ?
        ORDER BY (os.status_key IN ('delivered','cancelled')) ASC, o.id DESC LIMIT 4`, [customer.id]);
-    const due = (await db.query<Raw>("SELECT COALESCE(SUM(o.current_due), 0) AS d FROM orders o JOIN order_statuses os ON os.id = o.status_id WHERE o.customer_id = ? AND os.status_key <> 'cancelled' AND o.current_due > 0", [customer.id]))[0]!.d;
+    const due = (await db.query<Raw>("SELECT COALESCE(SUM(o.current_due), 0) AS d FROM orders o JOIN order_statuses os ON os.id = o.status_id WHERE o.customer_id = ? AND os.status_key <> 'cancelled' AND o.current_due >= 1", [customer.id]))[0]!.d;
     return ok({ customer: { id: num(customer.id), full_name: customer.full_name, mobile: customer.mobile }, orders, total_due: toFloat(due), ambiguous: false });
   }));
   both('POST', 'caller_lookup', authed('billing.view', async () => { throw new ApiError('method_not_allowed', 'Use GET.', 405); }));

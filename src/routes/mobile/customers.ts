@@ -38,7 +38,7 @@ export async function registerMobileCustomerRoutes(app: FastifyInstance) {
     registration_source: s(i.registration_source, create ? 'Counter' : ''),
     discount_percent: i.discount_percent ?? 0,
     price_list_id: !phpEmpty(i.price_list_id) ? toInt(i.price_list_id) : null,
-    communication_preference: s(i.communication_preference, create ? 'SMS' : ''),
+    communication_preference: s(i.communication_preference, create ? 'WhatsApp' : ''),
     gstin: s(i.gstin), referral_code: s(i.referral_code),
     ...(create ? {} : { is_active: (phpEmpty(i.is_active) ? 0 : 1) as 0 | 1 }),
   });
@@ -108,8 +108,8 @@ export async function registerMobileCustomerRoutes(app: FastifyInstance) {
     );
     if (!customer) throw new ApiError('not_found', 'Customer not found.', 404);
     const w = await db.query<{ balance: string }>('SELECT balance FROM customer_wallet WHERE customer_id = ?', [id]);
-    const [o] = await db.query<{ t: string }>('SELECT COALESCE(SUM(due_amount), 0) AS t FROM accounts_receivable WHERE customer_id = ? AND due_amount > 0', [id]);
-    return ok({ customer: { ...customer, wallet_balance: w[0] ? w[0].balance : '0.00', outstanding_balance: o!.t } });
+    const [o] = await db.query<{ t: string }>('SELECT COALESCE(SUM(due_amount), 0) AS t FROM accounts_receivable WHERE customer_id = ? AND due_amount >= 1', [id]);
+    return ok({ customer: { ...customer, wallet_balance: w[0] ? w[0].balance : '0.00', outstanding_balance: o!.t, due_reminders: await app.services.dueReminder.stats(id) } });
   });
 
   route('GET', 'customers_edit_detail', 'customers.edit', async (req) => {
@@ -132,7 +132,7 @@ export async function registerMobileCustomerRoutes(app: FastifyInstance) {
     if (!customerId) throw new ApiError('invalid_request', 'A valid customer_id is required.', 422);
     const [c] = await db.query<Record<string, any>>('SELECT * FROM customers WHERE id = ? AND is_active = 1', [customerId]);
     if (!c) throw new ApiError('not_found', 'Customer not found or inactive.', 404);
-    const [o] = await db.query<{ t: string }>('SELECT COALESCE(SUM(due_amount),0) AS t FROM accounts_receivable WHERE customer_id = ? AND due_amount > 0', [customerId]);
+    const [o] = await db.query<{ t: string }>('SELECT COALESCE(SUM(due_amount),0) AS t FROM accounts_receivable WHERE customer_id = ? AND due_amount >= 1', [customerId]);
     const walletBalance = await wallet.getBalance(customerId);
     let priceListId: number | null = null;
     let priceListName = 'No active Default price list configured';

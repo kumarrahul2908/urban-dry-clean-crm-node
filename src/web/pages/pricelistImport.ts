@@ -318,7 +318,7 @@ export function registerPricelistImportPage(app: FastifyInstance) {
                 <td data-label="Unit">${r.billing_unit === 'weight' ? '/ Kg' : (r.billing_unit === 'piece' ? '/ Pc' : '—')}</td>
                 <td class="text-end" data-label="Old → New">
                   ${r.status === 'skip' ? 'Not Configured — skipped'
-                    : r.new_rate !== null ? html`${r.old_rate !== null && r.old_rate > 0 ? money(r.old_rate) : 'Not Configured'} → ${money(r.new_rate)}` : '—'}
+                    : r.new_rate !== null ? html`${r.old_rate !== null && r.old_rate > 0 ? ctx.rate(r.old_rate) : 'Not Configured'} → ${ctx.rate(r.new_rate)}` : '—'}
                 </td>
                 <td data-label="Status">
                   ${r.status === 'error' ? html`<span class="badge bg-danger">Error</span> <span class="small text-danger">${r.errors.join(' ')}</span>`

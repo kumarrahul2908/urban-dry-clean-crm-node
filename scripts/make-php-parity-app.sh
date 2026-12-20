@@ -20,6 +20,10 @@ sed -i "s/ORDER BY store_name, order_number\"/ORDER BY store_name, order_number,
 sed -i "s/ORDER BY store_name, o.order_number\"/ORDER BY store_name, o.order_number, oi.id\"/" "$OUT/includes/WorkshopInvoice.php"
 sed -i "s/WHERE wbi.bill_id = ? ORDER BY o.order_number\"/WHERE wbi.bill_id = ? ORDER BY o.order_number, wbi.id\"/" "$OUT/api/mobile/workshop_billing_detail.php"
 sed -i "s/     ORDER BY ar.due_date\"/     ORDER BY ar.due_date, ar.id\"/" "$OUT/api/mobile/outstanding_list.php"
+# PHP BUG (HEAD 7ad4c8e): modules/dashboard/index.php reuses $dueToday/$dueTomorrow -- first as the integer card counts, then (line ~169) as the
+# row arrays of the "Going out" sections -- so the Due Today / Due Tomorrow cards hand an ARRAY to e(?string): a fatal TypeError on PHP 8
+# (the page stops mid-card), "Array" on PHP 7. The Node port shows the intended counts; mirror that here (count of those rows == dueOrderCount()).
+sed -i "s/\['Due Today', \$dueToday,/['Due Today', count(\$dueToday),/; s/\['Due Tomorrow', \$dueTomorrow,/['Due Tomorrow', count(\$dueTomorrow),/" "$OUT/modules/dashboard/index.php"
 mkdir -p "$OUT/config"
 cat > "$OUT/config/config.php" <<'PHP'
 <?php

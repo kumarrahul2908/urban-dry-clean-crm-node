@@ -50,6 +50,8 @@ export function registerReportPages(app: FastifyInstance) {
       const m = r.payment_kind === 'Refund' ? refunds : collections;
       m.set(r.type_name, (m.get(r.type_name) ?? 0) + toFloat(r.total));
     }
+    const internalUse = new Map<string, number>();
+    for (const k of ['Own Use', 'Staff']) if (collections.has(k)) { internalUse.set(k, collections.get(k)!); collections.delete(k); }
     const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
     const totalCollected = phpRound(sum(collections), 2), totalRefunded = phpRound(sum(refunds), 2);
     const advanceDeposits = phpRound(toFloat((await one("SELECT COALESCE(SUM(credit),0) AS v FROM wallet_transactions WHERE DATE(created_at) BETWEEN ? AND ? AND txn_type = 'Deposit'", range)).v), 2);
@@ -98,7 +100,7 @@ export function registerReportPages(app: FastifyInstance) {
     const exportQs = (type: string) => httpBuildQuery({ ...q, export: type });
     const h = await tplHelpers(ctx, { exportQs });
     return layout(ctx, { title: 'Reports' }, raw(tplReportsIndex({
-      advanceDeposits, byGarment, byService, byStatus, collections, dateFrom, dateTo, deliveredOrders, deliveredTotal, newCustomers, op, orderStats, overdueCount, paidStatus, qcResult, returningCustomers, topCustomers, totalCollected, totalRefunded, urgentCount,
+      advanceDeposits, byGarment, byService, byStatus, collections, dateFrom, dateTo, deliveredOrders, deliveredTotal, newCustomers, op, orderStats, overdueCount, paidStatus, qcResult, returningCustomers, topCustomers, totalCollected, totalRefunded, urgentCount, internalUse,
     }, h)));
   });
 }

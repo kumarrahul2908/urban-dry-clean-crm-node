@@ -1,6 +1,7 @@
 import type { Db } from '../db/pool.js';
 import { DELIVERY_MANAGER_ROLES } from './authService.js';
 import type { UserContext } from './apiAuth.js';
+import { getSetting } from '../services/settings.js';
 
 export interface StoreResolution {
   success: boolean;
@@ -58,4 +59,13 @@ export async function canActAsDelivery(db: Db, ctx: UserContext, deliveryId: num
       )
     ).length > 0
   );
+}
+
+/** A login fixed to a store must not change another store's order (the mobile API already enforced this; the web order pages did not). */
+export const otherStoreOrder = (fixedStoreId: number | null, orderStoreId: number) => fixedStoreId !== null && fixedStoreId !== orderStoreId;
+
+/** Reading another store's order is blocked only when the business turned `orders_scope_to_store` on (new SaaS businesses; off = PHP behaviour). */
+export async function orderHiddenFromStore(db: Db, fixedStoreId: number | null, orderStoreId: number): Promise<boolean> {
+  if (!otherStoreOrder(fixedStoreId, orderStoreId)) return false;
+  return (await getSetting(db, 'orders_scope_to_store', '0')) === '1';
 }

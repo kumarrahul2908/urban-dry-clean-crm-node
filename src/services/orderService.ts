@@ -1,7 +1,8 @@
 import type { Db } from '../db/pool.js';
 import type { AuditLog } from '../audit/auditLog.js';
 import { BusinessError, IdempotencyConflictError } from '../lib/errors.js';
-import { datePlusDays, yearIn } from '../lib/dates.js';
+import { addDays, datePlusDays, yearIn } from '../lib/dates.js';
+import { datetimeIn } from '../lib/tzFormat.js';
 import { isNumeric, phpEmpty, phpRound, round2, toFloat, toInt } from '../lib/php.js';
 import type { CustomerWallet } from './customerWallet.js';
 import { generateDocumentNumber, generateInvoiceNumber, generateOrderNumber, generateShortOrderCode } from './documentNumber.js';
@@ -288,7 +289,10 @@ export class OrderService {
     }
 
     const dayOffset = urgentLevel ? toInt(urgentLevel.day_offset) : toInt(await getSetting(this.db, 'default_due_days', '2'));
-    const dueDate = !phpEmpty(input.due_date) ? String(input.due_date) : datePlusDays(this.tz, dayOffset, this.now());
+    // Server-resolved back date (BackDate.resolve in the endpoint) -- never taken from client JSON directly.
+    const backDateTime = !phpEmpty(input.order_date_resolved) ? String(input.order_date_resolved) : null;
+    const orderDateTime = backDateTime ?? datetimeIn(this.tz, this.now().getTime());
+    const dueDate = !phpEmpty(input.due_date) ? String(input.due_date) : (backDateTime !== null ? addDays(backDateTime.slice(0, 10), dayOffset) : datePlusDays(this.tz, dayOffset, this.now()));
     const dueTime = !phpEmpty(input.due_time) ? String(input.due_time) : null;
     const willRecordPayment = (paymentLines.length > 0 && paymentTotal > 0) || walletAmount > 0;
 
@@ -314,8 +318,8 @@ export class OrderService {
           `INSERT INTO orders (order_number, short_order_code, invoice_number, customer_id, store_id, price_list_id, order_date,
              due_date, due_time, urgent_level_id, home_delivery, notes, packaging_preference, subtotal, discount_type, discount_value,
              discount_amount, urgent_charge, tax_amount, delivery_charge, grand_total, status_id, order_type, created_by, client_request_id)
-           VALUES (?,?,?,?,?,?,NOW(),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'Counter', ?, ?)`,
-          [orderNumber, shortOrderCode, invoiceNumber, customerId, storeId, priceListId, dueDate, dueTime, urgentLevelId, homeDelivery ? 1 : 0,
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'Counter', ?, ?)`,
+          [orderNumber, shortOrderCode, invoiceNumber, customerId, storeId, priceListId, orderDateTime, dueDate, dueTime, urgentLevelId, homeDelivery ? 1 : 0,
             notes, packagingPreference, subtotal, discountType, discountValue, discountAmount, urgentCharge, taxAmount, deliveryCharge, grandTotal,
             status.id, actor.userId, clientRequestId],
         );
@@ -354,7 +358,7 @@ export class OrderService {
           newValue: { order_number: orderNumber, customer_id: customerId, grand_total: grandTotal, item_count: priced.length, items_with_rate_override: priced.filter((p) => p.rate_overridden).length },
           userId: actor.userId, ip: actor.ip,
         });
-        const pay = await this.recordPaymentIn(sc, orderId, customerId, paymentLines, walletAmount, actor, { paymentNumber, clientRequestId: null, requestFingerprint: null });
+        const pay = await this.recordPaymentIn(sc, orderId, customerId, paymentLines, walletAmount, actor, { paymentNumber, clientRequestId: null, requestFingerprint: null, paymentDateTime: backDateTime, strict: true });
         warnings = warnings.concat(pay.errors ?? []);
         await sc.finance.recalculatePayments(orderId, actor.userId, actor.ip);
       });
@@ -363,7 +367,7 @@ export class OrderService {
       return this.wrapSaveError(e, 'Could not save the order — no changes were made.');
     }
 
-    await this.afterCreate(customerId, orderId, orderNumber, grandTotal, true, shortOrderCode ?? orderNumber);
+    await this.afterCreate(customerId, orderId, orderNumber, grandTotal, true, shortOrderCode ?? orderNumber, backDateTime === null);
     // short_order_code is THE user-facing identifier: this central return is where every caller (web submit, mobile create) gets it
     return { success: true, order_id: orderId, order_number: shortOrderCode ?? orderNumber, invoice_number: invoiceNumber, grand_total: grandTotal, warnings };
   }
@@ -374,11 +378,12 @@ export class OrderService {
     return fail(`${head} (An unexpected error occurred.)`);
   }
 
-  private async afterCreate(customerId: number, orderId: number, orderNumber: string, grandTotal: number, notify = true, waOrderNumber = orderNumber) {
+  private async afterCreate(customerId: number, orderId: number, orderNumber: string, grandTotal: number, notify = true, waOrderNumber = orderNumber, whatsapp = true) {
     // PHP's createLaundryOrder() never wrote the in-app 'order_created' notification; only createOrder() did.
     if (notify) await this.notifications.notify('order_created', `Order ${waOrderNumber} created for ${await formatCurrency(this.db, grandTotal)}.`, customerId, orderId);
     try {
-      await this.hooks.orderCreated({ customerId, orderId, orderNumber: waOrderNumber, grandTotal });
+      // back-dated (purani) entry: customer ko WhatsApp nahi jata
+      if (whatsapp) await this.hooks.orderCreated({ customerId, orderId, orderNumber: waOrderNumber, grandTotal });
     } catch (e) {
       this.log(`order_created hook failed: ${(e as Error).message}`);
     }
@@ -415,7 +420,7 @@ export class OrderService {
   /** Core of recordPayment(): runs on a scoped (transaction) handle; throws on failure. */
   private async recordPaymentIn(
     sc: ReturnType<OrderService['scoped']>, orderId: number, customerId: number, paymentLines: Raw[], walletAmountIn: number, actor: Actor,
-    o: { paymentNumber: string | null; clientRequestId: string | null; requestFingerprint: string | null },
+    o: { paymentNumber: string | null; clientRequestId: string | null; requestFingerprint: string | null; paymentDateTime?: string | null; strict?: boolean },
   ): Promise<Result> {
     const { db } = sc;
     const { lines, walletAmount, walletTypeId, softErrors } = await this.preparePayment(db, paymentLines, walletAmountIn);
@@ -445,33 +450,61 @@ export class OrderService {
     const trueOutstanding = round2(Number(locked.grand_total) - totalPaidSoFar);
     const requestedTotal = round2(sum(lines.map((l) => l.amount)) + walletAmount);
     const allowOverpayment = (await getSetting(db, 'allow_overpayment', '0')) === '1';
-    if (!allowOverpayment && requestedTotal > Math.max(0, trueOutstanding) + 0.01) {
+    let walletCredited = 0;
+    let walletCreditMode: string | null = null;
+    let walletAmountEff = walletAmount;
+    if (!allowOverpayment && requestedTotal > Math.max(0, trueOutstanding) + 0.01 && !o.strict) {
+      // Rahul (28 Nov): customer ne jyada de diya to payment RECEIVE mark ho, aur extra amount customer ke wallet me jama ho.
+      // Order ko sirf utna hi diya jata hai jitna baaki hai; baaki (excess) isi transaction me wallet deposit hota hai.
+      let remainingCut = round2(requestedTotal - Math.max(0, trueOutstanding));
+      for (let i = lines.length - 1; i >= 0 && remainingCut > 0.001; i--) {
+        const cut = Math.min(lines[i]!.amount, remainingCut);
+        if (walletCreditMode === null) {
+          const [nm] = await db.query<{ type_name: string }>('SELECT type_name FROM payment_types WHERE id = ?', [lines[i]!.payment_type_id]);
+          walletCreditMode = String(nm?.type_name ?? '');
+        }
+        lines[i]!.amount = round2(lines[i]!.amount - cut);
+        remainingCut = round2(remainingCut - cut);
+        walletCredited = round2(walletCredited + cut);
+      }
+      for (let i = lines.length - 1; i >= 0; i--) if (!(lines[i]!.amount > 0)) lines.splice(i, 1);
+      // Excess bigger than the non-wallet lines: just apply less of the wallet balance.
+      if (remainingCut > 0.001) walletAmountEff = Math.max(0, round2(walletAmountEff - remainingCut));
+    } else if (!allowOverpayment && requestedTotal > Math.max(0, trueOutstanding) + 0.01) {
       throw new BusinessError(
         `Payment amount (${await formatCurrency(db, requestedTotal)}) exceeds the current outstanding balance of ${await formatCurrency(db, Math.max(0, trueOutstanding))}. This order may have just been paid by another user — please refresh the order and try again.`,
       );
     }
 
-    if (walletAmount > 0) {
-      await sc.wallet.redeem(customerId, walletAmount, `Applied to order/payment ${paymentNumber}`, orderId, actor.userId, actor.ip ?? null);
-      lines.push({ payment_type_id: walletTypeId!, amount: round2(walletAmount) });
+    if (walletAmountEff > 0) {
+      await sc.wallet.redeem(customerId, walletAmountEff, `Applied to order/payment ${paymentNumber}`, orderId, actor.userId, actor.ip ?? null);
+      lines.push({ payment_type_id: walletTypeId!, amount: round2(walletAmountEff) });
+    }
+    if (walletCredited > 0) {
+      await sc.wallet.deposit(customerId, walletCredited, walletCreditMode, `Extra payment on order/payment ${paymentNumber}`, orderId, actor.userId, actor.ip ?? null);
+    }
+    if (lines.length === 0) {
+      // Order was already fully paid; the whole amount went to the wallet.
+      await sc.audit.record({ action: 'payment', module: 'orders', recordId: String(orderId), newValue: { wallet_credit_only: walletCredited }, userId: actor.userId, ip: actor.ip });
+      return { success: true, errors: softErrors, payment_number: paymentNumber, payment_id: 0, wallet_credited: walletCredited };
     }
     const total = round2(sum(lines.map((l) => l.amount)));
     const ins = await db.execute(
       `INSERT INTO payments (payment_number, client_request_id, request_fingerprint, order_id, customer_id, payment_date, total_amount, payment_kind, created_by)
-       VALUES (?,?,?,?,?,NOW(),?, 'Partial', ?)`,
-      [paymentNumber, o.clientRequestId, o.requestFingerprint, orderId, customerId, total, actor.userId],
+       VALUES (?,?,?,?,?,?,?, 'Partial', ?)`,
+      [paymentNumber, o.clientRequestId, o.requestFingerprint, orderId, customerId, o.paymentDateTime ?? datetimeIn(this.tz, this.now().getTime()), total, actor.userId],
     );
     const paymentId = ins.insertId;
     for (const l of lines) await db.execute('INSERT INTO payment_transactions (payment_id, payment_type_id, amount) VALUES (?,?,?)', [paymentId, l.payment_type_id, l.amount]);
     await sc.audit.record({ action: 'payment', module: 'orders', recordId: String(orderId), newValue: { payment_number: paymentNumber, total }, userId: actor.userId, ip: actor.ip });
     await sc.finance.recalculatePayments(orderId, actor.userId, actor.ip);
-    return { success: true, errors: softErrors, payment_number: paymentNumber, payment_id: paymentId, _total: total };
+    return { success: true, errors: softErrors, payment_number: paymentNumber, payment_id: paymentId, wallet_credited: walletCredited, _total: total };
   }
 
   /** recordPayment() with its own transaction (the standalone "collect payment" flow). */
   async recordPayment(
     orderId: number, customerId: number, paymentLines: Raw[], walletAmount: number, actor: Actor,
-    o: { clientRequestId?: string | null; requestFingerprint?: string | null } = {},
+    o: { clientRequestId?: string | null; requestFingerprint?: string | null; paymentDateTime?: string | null } = {},
   ): Promise<Result> {
     // Nothing to record is not an error, and must not burn a payment number (same order as PHP).
     const prep = await this.preparePayment(this.db, paymentLines, walletAmount);
@@ -486,7 +519,7 @@ export class OrderService {
     try {
       const res = await this.db.tx((t) =>
         this.recordPaymentIn(this.scoped(t), orderId, customerId, paymentLines, walletAmount, actor, {
-          paymentNumber, clientRequestId: o.clientRequestId ?? null, requestFingerprint: o.requestFingerprint ?? null,
+          paymentNumber, clientRequestId: o.clientRequestId ?? null, requestFingerprint: o.requestFingerprint ?? null, paymentDateTime: o.paymentDateTime ?? null,
         }),
       );
       if (res.success && res.payment_id && !res.idempotent_replay && res._total !== undefined) {
@@ -701,7 +734,10 @@ export class OrderService {
     const subtotal = totals.subtotal;
 
     const dayOffset = urgentLevel ? toInt(urgentLevel.day_offset) : toInt(await getSetting(this.db, 'default_due_days', '2'));
-    const dueDate = !phpEmpty(input.due_date) ? String(input.due_date) : datePlusDays(this.tz, dayOffset, this.now());
+    // Server-resolved back date (BackDate.resolve in the endpoint) -- never taken from client JSON directly.
+    const backDateTime = !phpEmpty(input.order_date_resolved) ? String(input.order_date_resolved) : null;
+    const orderDateTime = backDateTime ?? datetimeIn(this.tz, this.now().getTime());
+    const dueDate = !phpEmpty(input.due_date) ? String(input.due_date) : (backDateTime !== null ? addDays(backDateTime.slice(0, 10), dayOffset) : datePlusDays(this.tz, dayOffset, this.now()));
     const dueTime = !phpEmpty(input.due_time) ? String(input.due_time) : null;
     const willRecordPayment = (paymentLines.length > 0 && sum(paymentLines.map((p) => toFloat(p.amount))) > 0) || walletAmount > 0;
 
@@ -725,8 +761,8 @@ export class OrderService {
           `INSERT INTO orders (order_number, short_order_code, invoice_number, customer_id, store_id, price_list_id, order_date,
              due_date, due_time, urgent_level_id, home_delivery, notes, packaging_preference, subtotal, discount_type, discount_value,
              discount_amount, urgent_charge, tax_amount, delivery_charge, grand_total, status_id, order_type, order_mode, created_by, client_request_id)
-           VALUES (?,?,?,?,?,?,NOW(),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'Counter', 'weight', ?, ?)`,
-          [orderNumber, shortOrderCode, invoiceNumber, customerId, storeId, priceListId, dueDate, dueTime, urgentLevelId, homeDelivery ? 1 : 0,
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'Counter', 'weight', ?, ?)`,
+          [orderNumber, shortOrderCode, invoiceNumber, customerId, storeId, priceListId, orderDateTime, dueDate, dueTime, urgentLevelId, homeDelivery ? 1 : 0,
             notes, packagingPreference, subtotal, discountType, discountValue, discountAmount, urgentCharge, taxAmount, deliveryCharge, grandTotal,
             status.id, actor.userId, clientRequestId],
         );
@@ -752,7 +788,7 @@ export class OrderService {
           newValue: { order_number: orderNumber, order_mode: 'weight', customer_id: customerId, grand_total: grandTotal, batch_count: priced.length, total_garments: sum(priced.map((p) => p.garment_count)) },
           userId: actor.userId, ip: actor.ip,
         });
-        const pay = await this.recordPaymentIn(sc, orderId, customerId, paymentLines, walletAmount, actor, { paymentNumber, clientRequestId: null, requestFingerprint: null });
+        const pay = await this.recordPaymentIn(sc, orderId, customerId, paymentLines, walletAmount, actor, { paymentNumber, clientRequestId: null, requestFingerprint: null, paymentDateTime: backDateTime, strict: true });
         warnings = pay.errors ?? [];
         await sc.finance.recalculatePayments(orderId, actor.userId, actor.ip);
       });
@@ -761,7 +797,7 @@ export class OrderService {
       return this.wrapSaveError(e, 'Could not save the Laundry order — no changes were made.');
     }
 
-    await this.afterCreate(customerId, orderId, orderNumber, grandTotal, false, shortOrderCode ?? orderNumber);
+    await this.afterCreate(customerId, orderId, orderNumber, grandTotal, false, shortOrderCode ?? orderNumber, backDateTime === null);
     return { success: true, order_id: orderId, order_number: shortOrderCode ?? orderNumber, grand_total: grandTotal, warnings };
   }
 
@@ -1194,7 +1230,7 @@ export class OrderService {
    * becomes) Due, retryable later via the Due List. payment_type_id=0 / amount<=0 means "Due" was
    * chosen -- nothing recorded, same as recordPayment() already does with an empty array.
    */
-  async markDelivered(orderId: number, actor: Actor, paymentLines: Raw[] = []): Promise<Result> {
+  async markDelivered(orderId: number, actor: Actor, paymentLines: Raw[] = [], deliveredAt: string | null = null, deliveredByIn: string | null = null, deliveryNotesIn: string | null = null): Promise<Result> {
     const [o] = await this.db.query<Raw>('SELECT id, customer_id, status_id FROM orders WHERE id = ?', [orderId]);
     if (!o) return fail('Order not found.');
     const [delivered] = await this.db.query<{ id: number }>("SELECT id FROM order_statuses WHERE status_key = 'delivered'");
@@ -1207,10 +1243,28 @@ export class OrderService {
     } catch (e) {
       return fail(this.prefixed(e, 'Could not mark the order delivered: '));
     }
+    // Rahul (30 Nov): delivery boy ka naam (manual) + delivery notes. Best-effort: delivery is already committed.
+    const deliveredBy = deliveredByIn !== null ? Array.from(deliveredByIn.replace(/\s+/g, ' ').trim()).slice(0, 100).join('') : '';
+    const deliveryNotes = deliveryNotesIn !== null ? Array.from(deliveryNotesIn.trim()).slice(0, 500).join('') : '';
+    if (deliveredBy !== '' || deliveryNotes !== '') {
+      try {
+        await this.db.execute(
+          `INSERT INTO order_delivery_info (order_id, delivered_by, notes, created_by) VALUES (?,?,?,?)
+           ON DUPLICATE KEY UPDATE delivered_by = VALUES(delivered_by), notes = VALUES(notes), created_by = VALUES(created_by)`,
+          [orderId, deliveredBy !== '' ? deliveredBy : null, deliveryNotes !== '' ? deliveryNotes : null, actor.userId]);
+      } catch (e) { this.log(`order_delivery_info save failed: ${(e as Error).message}`); }
+    }
+
     let paymentErrors: string[] = [];
     if (paymentLines.length) {
-      const payResult = await this.recordPayment(orderId, Number(o.customer_id), paymentLines, 0.0, actor);
+      const payResult = await this.recordPayment(orderId, Number(o.customer_id), paymentLines, 0.0, actor, { paymentDateTime: deliveredAt });
       if (!payResult.success) paymentErrors = payResult.errors ?? [];
+    }
+
+    if (deliveredAt !== null) {
+      // Dashboard/reports read the delivery date from orders.updated_at; set it last (payment sync above also touches the row).
+      await this.db.execute('UPDATE orders SET updated_at = ? WHERE id = ?', [deliveredAt, orderId]);
+      await this.audit.record({ action: 'edit', module: 'orders', recordId: String(orderId), newValue: { back_dated_delivery: deliveredAt }, userId: actor.userId, ip: actor.ip });
     }
     return { success: true, payment_errors: paymentErrors };
   }

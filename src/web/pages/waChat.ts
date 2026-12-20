@@ -277,7 +277,7 @@ export function registerWhatsAppChatPages(app: FastifyInstance) {
         const r = await whatsapp.startBulkCampaign(str(b.campaign_name), int(b.template_id), seg !== '' && seg !== '0' ? seg : null, ids, store, userId);
         if (r.success) {
           success = r.queued + ' message queue mein daale gaye' + (r.skipped ? ', ' + r.skipped + ' skip (pehle se queue mein)' : '')
-            + (r.no_optin ? ', ' + r.no_optin + ' customer skip (WhatsApp opt-in nahi)' : '')
+            + (r.no_optin ? ', ' + r.no_optin + ' customer skip (mobile number nahi)' : '')
             + '. Ye WhatsApp queue worker ke chalte hi jayenge.';
         } else errors.push(r.error ?? '');
       }
@@ -357,7 +357,7 @@ ${success ? html`<div class="alert alert-success">${success}</div>` : ''}
         <input type="text" id="custQ" class="form-control form-control-sm mb-1" placeholder="Naam ya mobile se dhundein (2+ akshar)">
         <div id="custResults" class="list-group mb-2" style="max-height:160px;overflow:auto;"></div>
         <div id="custChips" class="mb-2 d-flex flex-wrap gap-1"></div>
-        <div class="small text-muted mb-2">Segment, chune hue customers, ya dono ek saath. Sirf WhatsApp opt-in wale customers ko jaata hai.</div>
+        <div class="small text-muted mb-2">Segment, chune hue customers, ya dono ek saath. Sab customers ko jaata hai (jinka mobile number hai).</div>
         <button class="btn btn-danger btn-sm" ${approved.length ? '' : 'disabled'}><i class="fa-solid fa-paper-plane me-1"></i>Bulk message queue karein</button>
       </form>
     </div></div>

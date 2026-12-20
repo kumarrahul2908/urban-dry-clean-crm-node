@@ -27,6 +27,9 @@ import { WorkshopInvoice } from './services/workshopInvoice.js';
 import { ReturnService } from './services/returnService.js';
 import { FirebaseService } from './services/firebaseService.js';
 import { ChallanPdfService } from './services/challanPdf.js';
+import { PaymentModeService } from './services/paymentModeService.js';
+import { DueReminderService } from './services/dueReminderService.js';
+import { DueListPdfService } from './services/dueListPdf.js';
 import { WorkshopBillPdfService } from './services/workshopBillPdf.js';
 import { QcService } from './services/qcService.js';
 import { ExpenseService } from './services/expenseService.js';
@@ -47,6 +50,7 @@ import { registerMobileQcRoutes } from './routes/mobile/qc.js';
 import { registerMobileFulfillmentRoutes } from './routes/mobile/fulfillment.js';
 import { registerMobileWorkshopRoutes } from './routes/mobile/workshop.js';
 import { registerMobileWhatsAppRoutes } from './routes/mobile/whatsapp.js';
+import { registerMobileDec2026Routes } from './routes/mobile/dec2026.js';
 import { registerWebRoutes } from './web/routes.js';
 import { registerWhatsAppWebhook } from './routes/whatsappWebhook.js';
 import { WhatsAppService, type InvoicePdfGenerator } from './services/whatsappService.js';
@@ -81,6 +85,9 @@ export interface Services {
   workshop: WorkshopService;
   workshopInvoice: WorkshopInvoice;
   returns: ReturnService;
+  paymentMode: PaymentModeService;
+  dueReminder: DueReminderService;
+  dueListPdf: DueListPdfService;
   firebase: FirebaseService;
   challanPdf: ChallanPdfService;
   workshopBillPdf: WorkshopBillPdfService;
@@ -152,6 +159,9 @@ export function buildServices(env: Env, db: Db, options: BuildOptions = {}): Ser
     workshop,
     workshopInvoice: new WorkshopInvoice(db, audit, workshop, env.APP_TIMEZONE),
     returns: new ReturnService(db, audit, notifications, storage),
+    paymentMode: new PaymentModeService(db, audit),
+    dueReminder: new DueReminderService(db, whatsapp, env.APP_TIMEZONE),
+    dueListPdf: new DueListPdfService(db, env.APP_NAME, env.APP_TIMEZONE),
     firebase: new FirebaseService(db, crypto),
     challanPdf,
     workshopBillPdf,
@@ -238,6 +248,7 @@ export async function buildApp(services: Services, tenancy?: { install(app: Fast
   await app.register(registerMobileFulfillmentRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileWorkshopRoutes, { prefix: '/api/mobile' });
   await app.register(registerMobileWhatsAppRoutes, { prefix: '/api/mobile' });
+  await app.register(registerMobileDec2026Routes, { prefix: '/api/mobile' });
   await app.register(registerWhatsAppWebhook);
   await app.register(registerWebRoutes);
   return app;

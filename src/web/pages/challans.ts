@@ -179,7 +179,7 @@ export function registerChallanPages(app: FastifyInstance) {
         <td class="extra">${extraParts.length ? extraParts.join(' · ') : '—'}</td>
         <td class="right">${it.weight !== null ? str(it.weight) + ' Kg' : str(it.quantity) + ' Pcs'}</td>
         ${withAmount ? html`
-        <td class="right">${money(it.weight !== null ? it.weight_rate : it.unit_price)}</td>
+        <td class="right">${ctx.rate(it.weight !== null ? it.weight_rate : it.unit_price)}</td>
         <td class="right">${money(it.total)}</td>` : ''}
       </tr>`;
     })}

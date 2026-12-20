@@ -164,31 +164,31 @@ export function registerDailyDashboard(app: FastifyInstance) {
 
 <div class="col-12">
   <div class="dd-kpis">
-    <div class="dd-kpi dd-kpi--urgent">
+    <a href="#dd-sec-urgent" class="dd-kpi dd-kpi--urgent">
       <span class="dd-kpi-icon"><i class="fa-solid fa-bolt"></i></span>
       <span class="dd-kpi-body"><span class="dd-kpi-value">${urgentRows.length}</span><span class="dd-kpi-label">Urgent due</span></span>
-    </div>
-    <div class="dd-kpi dd-kpi--delivery">
+    </a>
+    <a href="#dd-sec-delivery" class="dd-kpi dd-kpi--delivery">
       <span class="dd-kpi-icon"><i class="fa-solid fa-truck"></i></span>
       <span class="dd-kpi-body"><span class="dd-kpi-value">${deliveryRows.length}</span><span class="dd-kpi-label">Deliveries due</span></span>
-    </div>
-    <div class="dd-kpi dd-kpi--pickup">
+    </a>
+    <a href="#dd-sec-pickup" class="dd-kpi dd-kpi--pickup">
       <span class="dd-kpi-icon"><i class="fa-solid fa-house-signal"></i></span>
       <span class="dd-kpi-body"><span class="dd-kpi-value">${pickupRows.length}</span><span class="dd-kpi-label">Pickups</span></span>
-    </div>
-    <div class="dd-kpi dd-kpi--overdue">
+    </a>
+    <a href="#dd-sec-pending" class="dd-kpi dd-kpi--overdue">
       <span class="dd-kpi-icon"><i class="fa-solid fa-triangle-exclamation"></i></span>
       <span class="dd-kpi-body"><span class="dd-kpi-value">${pendingOverdue.length}</span><span class="dd-kpi-label">Overdue orders</span></span>
-    </div>
-    <div class="dd-kpi dd-kpi--money">
+    </a>
+    <a href="#dd-sec-delivery" class="dd-kpi dd-kpi--money">
       <span class="dd-kpi-icon"><i class="fa-solid fa-indian-rupee-sign"></i></span>
       <span class="dd-kpi-body"><span class="dd-kpi-value dd-kpi-value--money">${money(balanceDue)}</span><span class="dd-kpi-label">Balance on today's deliveries</span></span>
-    </div>
+    </a>
   </div>
 </div>
 
 <div class="col-12">
-  <div class="card dd-card dd-card--urgent">
+  <div class="card dd-card dd-card--urgent" id="dd-sec-urgent">
     <div class="card-body">
       ${sectionHead('fa-bolt', 'Urgent Order Status', urgentRows.length, 'dd-count--urgent')}
       ${orderTable(urgentRows, 'No urgent orders due on this date.')}
@@ -197,7 +197,7 @@ export function registerDailyDashboard(app: FastifyInstance) {
 </div>
 
 <div class="col-12">
-  <div class="card dd-card dd-card--delivery">
+  <div class="card dd-card dd-card--delivery" id="dd-sec-delivery">
     <div class="card-body">
       ${sectionHead('fa-truck', 'Delivery Status', deliveryRows.length, 'dd-count--delivery')}
       ${orderTable(deliveryRows, 'No orders due for delivery on this date.')}
@@ -206,7 +206,7 @@ export function registerDailyDashboard(app: FastifyInstance) {
 </div>
 
 <div class="col-12">
-  <div class="card dd-card dd-card--pickup">
+  <div class="card dd-card dd-card--pickup" id="dd-sec-pickup">
     <div class="card-body">
       ${sectionHead('fa-house-signal', 'Home Pick Up Scheduler', pickupRows.length, 'dd-count--pickup')}
       ${pickupRows.length === 0 ? html`
@@ -232,7 +232,7 @@ export function registerDailyDashboard(app: FastifyInstance) {
 </div>
 
 <div class="col-12">
-  <div class="card dd-card">
+  <div class="card dd-card" id="dd-sec-pending">
     <div class="card-body">
       ${sectionHead('fa-shirt', 'Pending for Pressing', pendingWork.length)}
 

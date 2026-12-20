@@ -389,7 +389,7 @@ document.getElementById('failModal').addEventListener('show.bs.modal', function 
                 <tr>
                   <td data-label="Service">${b.service_name}</td>
                   <td data-label="Weight">${String(b.weight ?? '')} KG</td>
-                  <td data-label="Rate/KG">${raw(money(b.weight_rate))}</td>
+                  <td data-label="Rate/KG">${raw(ctx.rate(b.weight_rate))}</td>
                   <td data-label="Due">${dueCell(ctx, b.due_date, b.due_time)}</td>
                   <td data-label="Urgent">${urgentBadge(b.urgent_level_name)}</td>
                   <td data-label="Action">

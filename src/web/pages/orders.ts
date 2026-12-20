@@ -1,3 +1,5 @@
+import { otherStoreOrder, orderHiddenFromStore } from '../../auth/stores.js';
+import { dueSearchClause } from '../../services/dueSearch.js';
 import type { FastifyInstance } from 'fastify';
 import { code128Svg } from '../../lib/barcodeCode128.js';
 import { phpEmpty, phpRound } from '../../lib/php.js';
@@ -36,7 +38,7 @@ export function registerOrderPages(app: FastifyInstance) {
     const search = clean(q.q), statusFilter = int(q.status_id), dateFrom = clean(q.from), dateTo = clean(q.to);
     // From/To filter whichever date column date_mode picks (order_date, the original behaviour, or due_date)
     const dateMode = q.date_mode === 'due_date' ? 'due_date' : 'order_date';
-    const page = Math.max(1, int(q.page) || 1);
+    const page = Math.min(1_000_000, Math.max(1, int(q.page) || 1));
     // rows per page: user-chosen from a fixed set, never an arbitrary client-supplied LIMIT
     const allowedPerPage = [20, 50, 100, 200];
     const requestedPerPage = int(q.per_page ?? 20);
@@ -48,11 +50,10 @@ export function registerOrderPages(app: FastifyInstance) {
     if (statusFilter) { where += ' AND o.status_id = ?'; params.push(statusFilter); }
     if (dateFrom !== '') { where += ` AND DATE(o.${dateMode}) >= ?`; params.push(dateFrom); }
     if (dateTo !== '') { where += ` AND DATE(o.${dateMode}) <= ?`; params.push(dateTo); }
-    // with the `orders_scope_to_store` setting on (new SaaS businesses) a store-bound login lists only its own store's orders; an exact order/invoice number still finds any store's order. Floating logins (owner) see all.
+    // with the `orders_scope_to_store` setting on (new SaaS businesses) a store-bound login sees only its own store's orders (list, view, photos). Floating logins (owner) see all.
     const fixedStore = ctx.fixedStoreId();
     if (fixedStore !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1') {
-      if (search === '') { where += ' AND o.store_id = ?'; params.push(fixedStore); }
-      else { where += ' AND (o.store_id = ? OR o.order_number = ? OR o.short_order_code = ? OR o.invoice_number = ?)'; params.push(fixedStore, search, search, search); }
+      where += ' AND o.store_id = ?'; params.push(fixedStore);
     }
     const total = int((await db.query<Row>(`SELECT COUNT(*) AS n FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${where}`, params))[0]!.n);
     // sum across EVERY matching order (not just the current page), same WHERE as the count above
@@ -225,13 +226,26 @@ ${raw(orderListStyle(u, jsonEncode, e))}
   // 'Open' -- excludes Cancelled/Refund Due, which aren't a collectible balance) shows here,
   // delivered or not, until fully paid off. Same api/orders_record_payment.php endpoint Order
   // Detail's own "Add Payment" button uses -- one payment-recording path, reachable from two places.
+  webPage(app, '/modules/orders/due_list_pdf', { auth: 'login' }, async (ctx, req) => {
+    if (!ctx.can('billing.view') && !ctx.can('accounts.view')) return forbiddenPage(ctx);
+    const qq = req.query as Record<string, unknown>;
+    const result = await app.services.dueListPdf.generate(String(qq.q ?? '').trim(), String(qq.ageing ?? '').trim());
+    if (!result.success || !result.file_path) return new WebText(result.error ?? 'PDF failed.', 500);
+    const { readFile, unlink } = await import('node:fs/promises');
+    const bytes = await readFile(result.file_path);
+    await unlink(result.file_path).catch(() => {});
+    return new WebText(bytes, 200, 'application/pdf', { 'Content-Disposition': `inline; filename="Due-List-${ctx.today}.pdf"`, 'Content-Length': String(bytes.length) });
+  });
+
   webPage(app, '/modules/orders/due_list', { auth: 'billing.view' }, async (ctx, req) => {
     const u = (p: string) => ctx.baseUrl(p);
     const money = await ctx.loadMoney();
+    const dq = String((req.query as Record<string, unknown>).q ?? '').trim();
+    const [qSql, qParams] = dueSearchClause(dq);
     const rows = await db.query<Row>(
-      `SELECT ar.order_id, ar.due_amount, ar.total_amount, ar.paid_amount, ar.due_date, o.short_order_code, o.order_number, os.status_label, c.full_name AS customer_name, c.mobile
+      `SELECT ar.order_id, ar.due_amount, ar.total_amount, ar.paid_amount, ar.due_date, o.short_order_code, o.order_number, os.status_label, c.full_name AS customer_name, c.mobile, c.address, c.area
        FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id JOIN order_statuses os ON os.id = o.status_id JOIN customers c ON c.id = ar.customer_id
-       WHERE ar.status = 'Open' AND ar.due_amount > 0.01 ORDER BY ar.due_date ASC, ar.due_amount DESC`);
+       WHERE ar.status = 'Open' AND ar.due_amount >= 1 ${qSql} ORDER BY ar.due_date ASC, ar.due_amount DESC`, qParams);
     const totalDue = rows.reduce((s, r) => s + flt(r.due_amount), 0);
     const paymentTypes = await db.query<Row>('SELECT id, type_name FROM payment_types WHERE is_active=1 ORDER BY sort_order');
 
@@ -239,8 +253,14 @@ ${raw(orderListStyle(u, jsonEncode, e))}
 <div class="container-fluid py-3">
   <h4 class="fw-bold mb-3"><i class="fa-solid fa-indian-rupee-sign me-2"></i>Due List<span class="badge bg-danger ms-2">${raw(money(totalDue))}</span></h4>
 
+  <form method="GET" class="row g-2 mb-3">
+    <div class="col-md-6"><input type="search" name="q" class="form-control" value="${dq}" placeholder="Search: amount / mobile / name / invoice no. / address" autofocus></div>
+    <div class="col-auto"><button class="btn btn-primary">Search</button> ${dq !== '' ? html`<a href="?" class="btn btn-outline-secondary">Clear</a>` : ''}
+      <a href="${u('modules/orders/due_list_pdf.php' + (dq !== '' ? '?q=' + encodeURIComponent(dq) : ''))}" target="_blank" class="btn btn-danger"><i class="fa-solid fa-file-pdf"></i> PDF</a></div>
+  </form>
+
   ${rows.length === 0 ? html`
-  <div class="card"><div class="card-body text-center text-muted py-5"><i class="fa-solid fa-circle-check fa-2x mb-2"></i><p class="mb-0">No pending dues right now.</p></div></div>` : html`
+  <div class="card"><div class="card-body text-center text-muted py-5"><i class="fa-solid fa-circle-check fa-2x mb-2"></i><p class="mb-0">${dq !== '' ? 'Koi due match nahi hua.' : 'No pending dues right now.'}</p></div></div>` : html`
   <div class="card">
     <div class="table-responsive">
       <table class="table table-sm align-middle mb-0">
@@ -249,7 +269,7 @@ ${raw(orderListStyle(u, jsonEncode, e))}
         ${rows.map((r) => html`
           <tr>
             <td><a href="${u('modules/orders/view.php?id=' + r.order_id)}">${r.short_order_code ?? r.order_number}</a></td>
-            <td>${r.customer_name}<div class="small text-muted">${r.mobile}</div></td>
+            <td>${r.customer_name}<div class="small text-muted">${r.mobile}${String(r.address ?? '').trim() !== '' ? ' · ' + (Array.from(String(r.address)).length > 40 ? Array.from(String(r.address)).slice(0, 39).join('') + '…' : String(r.address)) : ''}</div></td>
             <td><span class="badge bg-secondary">${r.status_label}</span></td>
             <td>${raw(money(flt(r.total_amount)))}</td>
             <td>${raw(money(flt(r.paid_amount)))}</td>
@@ -281,6 +301,11 @@ ${raw(orderListStyle(u, jsonEncode, e))}
           <label class="form-label">Amount</label>
           <input type="number" step="0.01" min="0" class="form-control" id="dlAmount">
         </div>
+        ${ctx.roleName() === 'Admin' || ctx.roleName() === 'Super Admin' ? html`
+        <div class="mb-3">
+          <label class="form-label">Date (back date) <span class="text-muted small">— khali = aaj</span></label>
+          <input type="date" class="form-control" id="dlBackDate" max="${ctx.today}">
+        </div>` : ''}
         <div class="alert alert-danger d-none" id="dlError"></div>
       </div>
       <div class="modal-footer">
@@ -323,6 +348,7 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
   formData.append('order_id', dlOrderId);
   formData.append('payment_type_id', paymentTypeId);
   formData.append('amount', amount);
+  const bd = document.getElementById('dlBackDate'); if (bd && bd.value) formData.append('back_date', bd.value);
   formData.append('csrf_token', ${jsonEncode(ctx.csrfToken())});
   fetch(${jsonEncode(u('api/orders_record_payment.php'))}, { method: 'POST', body: formData })
     .then(r => r.json())
@@ -354,7 +380,7 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
        FROM orders o JOIN customers c ON c.id = o.customer_id JOIN order_statuses os ON os.id = o.status_id
        LEFT JOIN urgent_levels ul ON ul.id = o.urgent_level_id LEFT JOIN price_lists pl ON pl.id = o.price_list_id
        LEFT JOIN users u1 ON u1.id = o.created_by LEFT JOIN users u2 ON u2.id = o.cancelled_by WHERE o.id = ?`, [id]))[0];
-    if (!order) return notFound(ctx);
+    if (!order || await orderHiddenFromStore(db, ctx.fixedStoreId(), Number(order.store_id))) return notFound(ctx);
     const money = await ctx.loadMoney();
     const weightMode = order.order_mode === 'weight';
     let items: Row[];
@@ -385,6 +411,13 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
     const receivableStatus = receivableRow?.status || null;
     const dueAmount = flt(receivableRow?.due_amount ?? 0);
     const paymentTypesForModal = await db.query<Row>('SELECT id, type_name FROM payment_types WHERE is_active=1 ORDER BY sort_order');
+    let deliveryInfo: Row | null = null; let deliveryBoyNames: string[] = [];
+    try {
+      deliveryInfo = (await db.query<Row>('SELECT delivered_by, notes FROM order_delivery_info WHERE order_id = ?', [Number(order.id)]))[0] ?? null;
+      deliveryBoyNames = (await db.query<Row>("SELECT DISTINCT delivered_by FROM order_delivery_info WHERE delivered_by IS NOT NULL AND delivered_by <> '' ORDER BY updated_at DESC LIMIT 30")).map((r) => String(r.delivered_by));
+    } catch { /* table not migrated yet */ }
+    const dueRem = dueAmount >= 1 && !phpEmpty(order.customer_mobile) && ctx.can('accounts.view') && order.status_key !== 'cancelled' ? await app.services.dueReminder.stats(null, Number(order.id)) : null;
+    const isAdminUser = ctx.roleName() === 'Admin' || ctx.roleName() === 'Super Admin';
     // Order-scoped Send to Workshop / Receive from Workshop: this order's own items only, same WorkshopService logic as the dedicated pages.
     const sendablePieceItems = await db.query<Row>(
       `SELECT oi.id, g.garment_name, s.service_name FROM order_items oi
@@ -454,6 +487,8 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
         <a href="${u('modules/orders/invoice.php?id=' + id)}" target="_blank" class="ov-btn"><i class="fa-solid fa-file-invoice"></i>Invoice</a>
         ${!phpEmpty(order.customer_mobile) ? html`
         <button type="button" class="ov-btn" id="btnSendInvoiceWhatsapp" style="background:#25D366;color:#fff;border-color:#25D366;"><i class="fa-brands fa-whatsapp"></i>Send Invoice</button>` : ''}
+        ${dueRem ? html`
+        <button type="button" class="ov-btn" id="btnSendDueReminder" style="background:#dc3545;color:#fff;border-color:#dc3545;" title="${dueRem.last_at ? 'Last sent: ' + ctx.datetime(dueRem.last_at, 'd M Y, h:i A') : 'Abhi tak koi reminder nahi bheja'}"><i class="fa-brands fa-whatsapp"></i>Due Reminder <span id="dueRemCount" class="badge" style="background:#fff;color:#dc3545;margin-left:4px;">${dueRem.count} bheje</span></button>` : ''}
         <!-- Mark as Delivered / Add Payment (+ their shared modal) are nested inside THIS permission
              check in the real app -- garment_tags.print/reprint has nothing to do with delivery or
              payment, but that is genuinely how it gates there, so it's kept bug-compatible here too. -->
@@ -470,6 +505,8 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
         ${ctx.can('workshop.manage') && receivableItems.length ? html`
         <button type="button" class="ov-btn" id="btnReceiveFromWorkshop" style="background:#6366f1;color:#fff;border-color:#6366f1;"><i class="fa-solid fa-truck-ramp-box"></i>Receive from Workshop</button>` : ''}
 
+        ${deliveryInfo ? html`
+        <div class="w-100 small text-muted mt-2"><i class="fa-solid fa-truck"></i> Delivery: ${phpEmpty(deliveryInfo.delivered_by) ? '—' : deliveryInfo.delivered_by}${!phpEmpty(deliveryInfo.notes) ? ' · ' + deliveryInfo.notes : ''}</div>` : ''}
         <!-- one shared modal for both Mark Delivered (with optional payment) and the standalone Add
              Payment button -- title/note text and which API endpoint gets called are swapped by JS
              depending on which button opened it. -->
@@ -489,10 +526,22 @@ document.getElementById('dlConfirmBtn').addEventListener('click', function () {
                     ${paymentTypesForModal.map((pt) => html`<option value="${pt.id}">${pt.type_name}</option>`)}
                   </select>
                 </div>
+                <div class="mb-3" id="pmDeliveryRow">
+                  <label class="form-label">Delivery boy <span class="text-muted small">(manual likhein)</span></label>
+                  <input type="text" class="form-control" id="pmDeliveredBy" maxlength="100" list="pmDeliveryBoyList" placeholder="Naam likhein" autocomplete="off">
+                  <datalist id="pmDeliveryBoyList">${deliveryBoyNames.map((n) => html`<option value="${n}">`)}</datalist>
+                  <label class="form-label mt-2">Delivery notes</label>
+                  <textarea class="form-control" id="pmDeliveryNotes" rows="2" maxlength="500" placeholder="Notes (optional)"></textarea>
+                </div>
                 <div class="mb-3" id="pmAmountRow">
                   <label class="form-label">Amount</label>
                   <input type="number" step="0.01" min="0" class="form-control" id="pmAmount" value="${String(dueAmount)}">
                 </div>
+                ${isAdminUser ? html`
+                <div class="mb-3">
+                  <label class="form-label">Date (back date) <span class="text-muted small">— khali = aaj</span></label>
+                  <input type="date" class="form-control" id="pmBackDate" max="${ctx.today}">
+                </div>` : ''}
                 <div class="alert alert-danger d-none" id="pmError"></div>
               </div>
               <div class="modal-footer">
@@ -632,7 +681,7 @@ ${cancelled && receivableStatus === 'Refund Due' ? html`
               <tr>
                 <td class="udc-card-head udc-card-title">${it.service_name}</td>
                 <td class="text-end">${String(it.weight)} KG</td>
-                <td class="text-end" data-label="Rate/KG">${raw(money(it.weight_rate))}/kg</td>
+                <td class="text-end" data-label="Rate/KG">${raw(ctx.rate(it.weight_rate))}/kg</td>
                 <td class="text-end" data-label="Garments">${int(it.quantity)}</td>
                 <td class="text-end fw-bold udc-card-total" data-label="Total">${raw(money(it.total))}</td>
               </tr>`)}
@@ -671,7 +720,7 @@ ${cancelled && receivableStatus === 'Refund Due' ? html`
               </div></td>
               <td class="text-end" data-label="Quantity">${it.weight !== null ? String(it.weight) : String(it.quantity)}</td>
               <td data-label="Unit">${it.weight !== null ? 'KG' : it.unit}</td>
-              <td class="text-end" data-label="Rate">${it.weight !== null ? raw(money(it.weight_rate) + '/kg') : raw(money(it.unit_price))}</td>
+              <td class="text-end" data-label="Rate">${it.weight !== null ? raw(ctx.rate(it.weight_rate) + '/kg') : raw(ctx.rate(it.unit_price))}</td>
               <td class="text-end" data-label="Subtotal">${raw(money(it.subtotal))}</td>
               <td class="text-end" data-label="Discount">${raw(money(it.discount))}</td>
               <td class="text-end" data-label="Tax">${raw(money(it.tax))}</td>
@@ -803,6 +852,7 @@ document.addEventListener('click', function (ev) {
     const id = int((req.query as Record<string, unknown>).id);
     const order = (await db.query<Row>('SELECT * FROM orders WHERE id = ?', [id]))[0];
     if (!order) return notFound(ctx);
+    if (otherStoreOrder(ctx.fixedStoreId(), Number(order.store_id))) return storeDenied(ctx, 'edit this order');
     if (!(await orders.isEditable(order as { status_id: number }))) {
       ctx.flashSet('danger', 'This order can no longer be edited — processing has begun.');
       return new WebRedirect(`modules/orders/view.php?id=${id}`);
@@ -1290,6 +1340,11 @@ ${raw(receiptStyle(u, jsonEncode, e))}
     ${isRefund && !phpEmpty(payment.remarks) ? html`Reason: ${payment.remarks}<br>` : ''}
     Thank you for choosing ${businessName}!
   </div>
+  <div style="margin-top:8px;border:1px solid #b42318;padding:5px;font-size:10.5px;line-height:1.4;text-align:center;">
+    <b>NO CASH POLICY / नो कैश पॉलिसी</b><br>
+    Giving cash? Please inform us by WhatsApp message.<br>
+    कैश दे रहे हैं तो कृपया WhatsApp पर मैसेज करके बताएँ।
+  </div>
   <div class="actions">
     <button onclick="window.print()">Print</button>
     <a href="${u('modules/orders/view.php?id=' + payment.order_id)}">Back to Order</a>
@@ -1412,7 +1467,7 @@ ${raw(invoiceStyle({ isDefaultA4, isThermal, widthMm, heightMm }))}
         <td>${it.service_name}</td>
         <td class="right">${it.weight !== null ? String(it.weight) : String(it.quantity)}</td>
         <td>${it.unit}</td>
-        <td class="right">${it.weight !== null ? raw(money(it.weight_rate)) : raw(money(it.unit_price))}</td>
+        <td class="right">${it.weight !== null ? raw(ctx.rate(it.weight_rate)) : raw(ctx.rate(it.unit_price))}</td>
         <td class="right">${raw(money(it.discount))}</td>
         ${invOn('show_tax_breakdown') ? html`
         <td class="right">${String(it.tax_percent)}%</td>
@@ -1443,6 +1498,12 @@ ${raw(invoiceStyle({ isDefaultA4, isThermal, widthMm, heightMm }))}
       <div style="border-top:1px solid #333;padding-top:4px;font-size:11.5px;color:#555;">Customer Signature</div>
     </div>
   </div>` : ''}
+
+  <div style="margin-top:14px;border:2px solid #b42318;border-radius:6px;background:#fff7f5;padding:8px 12px;font-size:12px;line-height:1.5;">
+    <div style="font-weight:700;color:#b42318;font-size:14px;">NO CASH POLICY / नो कैश पॉलिसी</div>
+    <div>We follow a <b>No Cash Policy</b>. If you are giving cash, please inform us by WhatsApp message.</div>
+    <div>हमारी <b>नो कैश पॉलिसी</b> है। यदि आप कैश दे रहे हैं, तो कृपया हमें WhatsApp पर मैसेज करके बताएँ।</div>
+  </div>
 
   ${invOn('show_terms') && invTerms.length ? html`
   <div style="margin-top:20px;font-size:11px;color:#666;border-top:1px solid #eee;padding-top:10px;">
@@ -1483,6 +1544,8 @@ ${raw(invoiceScriptPdf(String(order.invoice_number ?? '').replace(/[^A-Za-z0-9_-
       if (req.method !== 'POST' || !p || typeof p !== 'object' || Array.isArray(p)) return json({ success: false, errors: ['Invalid request payload.'] }, 400);
       const token = (p as Record<string, unknown>).csrf_token;
       if (!ctx.data.csrf_token || typeof token !== 'string' || token !== ctx.data.csrf_token) return json({ success: false, errors: ['Invalid or expired security token.'] }, 419);
+      const target = (await db.query<Row>('SELECT store_id FROM orders WHERE id = ?', [int((p as Record<string, unknown>).order_id)]))[0];
+      if (target && otherStoreOrder(ctx.fixedStoreId(), Number(target.store_id))) return json({ success: false, errors: ["You are not authorized to change this order's store."] }, 403);
       const result = await run(ctx, p as Record<string, unknown>);
       if (name === 'add_item' || name === 'remove_item') queueTagsNotice(ctx, result);
       return json(result, result.success ? 200 : 422);

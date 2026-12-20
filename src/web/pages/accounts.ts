@@ -1,3 +1,5 @@
+import { getSetting } from '../../services/settings.js';
+import { dueSearchClause } from '../../services/dueSearch.js';
 import type { FastifyInstance } from 'fastify';
 import { isNumeric, phpEmpty, phpRound } from '../../lib/php.js';
 import { EXPENSE_TYPES, type EntryType } from '../../services/expenseService.js';
@@ -265,18 +267,24 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
     if (staffFilter) { fw += ' AND p.created_by = ?'; fp.push(staffFilter); }
     if (orderSearch !== '') { fw += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; fp.push(`%${orderSearch}%`, `%${orderSearch}%`); }
     if (customerSearch !== '') { fw += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; fp.push(`%${customerSearch}%`, `%${customerSearch}%`); }
+    const scopedStore = ctx.fixedStoreId() !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1' ? ctx.fixedStoreId() : null;
+    if (scopedStore !== null) { fw += ' AND o.store_id = ?'; fp.push(scopedStore); }
     const byType = (refund: boolean) => db.query<Row>(
       `SELECT pt.type_name, COALESCE(SUM(ptx.amount),0) AS total FROM payment_transactions ptx
        JOIN payments p ON p.id = ptx.payment_id JOIN payment_types pt ON pt.id = ptx.payment_type_id JOIN customers c ON c.id = p.customer_id LEFT JOIN orders o ON o.id = p.order_id
        WHERE ${fw} AND p.payment_kind ${refund ? '=' : '!='} 'Refund' GROUP BY pt.id ORDER BY pt.sort_order`, fp);
-    const collections = await byType(false), refunds = await byType(true);
+    const collectionsAll = await byType(false), refunds = await byType(true);
+    // Own Use / Staff = kapde ghar ke ya staff ke: paisa aaya nahi, isliye Total Collection me nahi judte; alag dikhte hain.
+    const isInternal = (r: Row) => ['Own Use', 'Staff'].includes(String(r.type_name));
+    const internalUse = collectionsAll.filter(isInternal);
+    const collections = collectionsAll.filter((r) => !isInternal(r));
     const sum = (rows: Row[]) => phpRound(rows.reduce((a, r) => a + flt(r.total), 0), 2);
     const totalCollections = sum(collections), totalRefunds = sum(refunds);
     const netCollection = phpRound(totalCollections - totalRefunds, 2);
     const advanceReceived = phpRound(flt((await db.query<Row>("SELECT COALESCE(SUM(credit),0) AS s FROM wallet_transactions WHERE DATE(created_at) = ? AND txn_type = 'Deposit'", [date]))[0]!.s), 2);
     const oc = (await db.query<Row>(
       `SELECT SUM(due_amount <= 0.01) AS paid_count, SUM(due_amount > 0.01 AND paid_amount > 0.01) AS partial_count,
-       SUM(due_amount > 0.01 AND paid_amount <= 0.01) AS unpaid_count, COALESCE(SUM(due_amount), 0) AS total_outstanding FROM accounts_receivable WHERE status = 'Open'`))[0]!;
+       SUM(due_amount > 0.01 AND paid_amount <= 0.01) AS unpaid_count, COALESCE(SUM(due_amount), 0) AS total_outstanding FROM accounts_receivable WHERE status = 'Open'${scopedStore !== null ? ' AND order_id IN (SELECT id FROM orders WHERE store_id = ?)' : ''}`, scopedStore !== null ? [scopedStore] : []))[0]!;
     const paymentTypes = await db.query<Row>('SELECT id, type_name FROM payment_types ORDER BY sort_order');
     const staff = await db.query<Row>('SELECT DISTINCT u.id, u.full_name FROM payments p JOIN users u ON u.id = p.created_by ORDER BY u.full_name');
     const details = await db.query<Row>(
@@ -347,6 +355,9 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
             ${collections.map((c) => html`
               <tr><td>${c.type_name}</td><td class="text-end">${raw(money(c.total))}</td></tr>`)}
           </table>
+          ${internalUse.length ? html`<div class="small text-muted mt-1">Own / Staff use (collection me nahi gina):
+            ${internalUse.map((iu) => html`<span class="badge bg-secondary me-1">${iu.type_name} ${raw(money(iu.total))}</span>`)}
+          </div>` : ''}
         </div>
         <div class="col-md-6">
           <h6 class="fw-bold">Refunds by Method</h6>
@@ -386,11 +397,15 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
   // ---- Receivables / outstanding ---------------------------------------------------------------
   webPage(app, '/modules/accounts/outstanding', { auth: 'accounts.view' }, async (ctx, req) => {
     const q = req.query as Record<string, unknown>;
-    const customerSearch = clean(q.customer), orderSearch = clean(q.order), dueDate = clean(q.due_date), ageingBucket = clean(q.ageing), minAmount = clean(q.min_amount);
-    let where = "ar.status = 'Open' AND ar.due_amount > 0.01";
+    const customerSearch = clean(q.customer), orderSearch = clean(q.order), dueDate = clean(q.due_date), ageingBucket = clean(q.ageing), minAmount = clean(q.min_amount), qSearch = clean(q.q);
+    let where = "ar.status = 'Open' AND ar.due_amount >= 1";
     const params: unknown[] = [];
     if (customerSearch !== '') { where += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; params.push(`%${customerSearch}%`, `%${customerSearch}%`); }
     if (orderSearch !== '') { where += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; params.push(`%${orderSearch}%`, `%${orderSearch}%`); }
+    { const [qSql, qParams] = dueSearchClause(qSearch); where += qSql; params.push(...qParams); }
+    // store-bound logins see only their own store's money when the business scopes orders to the store (new SaaS businesses)
+    const scopedStore = ctx.fixedStoreId() !== null && (await getSetting(db, 'orders_scope_to_store', '0')) === '1' ? ctx.fixedStoreId() : null;
+    if (scopedStore !== null) { where += ' AND o.store_id = ?'; params.push(scopedStore); }
     if (dueDate !== '') { where += ' AND ar.due_date = ?'; params.push(dueDate); }
     if (minAmount !== '' && isNumeric(minAmount)) { where += ' AND ar.due_amount >= ?'; params.push(flt(minAmount)); }
     const ageingCase = `
@@ -446,6 +461,7 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
       <p class="fw-bold">Total Outstanding: ${raw(money(grand))} across ${rows.length} order(s)</p>
 
       <form class="row g-2 mb-3" method="GET">
+        <div class="col-md-3"><input type="text" name="q" class="form-control form-control-sm" value="${qSearch}" placeholder="Search: amount / mobile / name / invoice / address"></div>
         <div class="col-md-2"><input type="text" name="customer" class="form-control form-control-sm" value="${customerSearch}" placeholder="Customer/Mobile"></div>
         <div class="col-md-2"><input type="text" name="order" class="form-control form-control-sm" value="${orderSearch}" placeholder="Order Number"></div>
         <div class="col-md-2"><input type="date" name="due_date" class="form-control form-control-sm" value="${dueDate}"></div>
@@ -459,6 +475,7 @@ ${raw(walletAdjustScript(u, (v) => JSON.stringify(v), (v) => String(v)))}
         <div class="col-md-2">
           <button class="btn btn-outline-primary btn-sm">Filter</button>
           ${ctx.can('payments.export') ? html`<a href="?${raw(exportQs)}" class="btn btn-outline-secondary btn-sm">Export</a>` : ''}
+          <a href="${u('modules/orders/due_list_pdf.php?' + httpBuildQuery(Object.fromEntries(Object.entries({ q: String(q.q ?? ''), ageing: ageingBucket }).filter(([, v]) => v !== ''))))}" target="_blank" class="btn btn-danger btn-sm"><i class="fa-solid fa-file-pdf"></i> PDF</a>
         </div>
       </form>
 

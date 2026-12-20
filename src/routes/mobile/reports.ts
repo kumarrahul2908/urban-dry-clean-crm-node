@@ -1,11 +1,15 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { readFile, unlink } from 'node:fs/promises';
+import { dueSearchClause } from '../../services/dueSearch.js';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../../db/pool.js';
 import { addDays, dayMon, isStrtotimeDate, monthStartIn, todayIn } from '../../lib/dates.js';
 import { ApiError, num, ok } from '../../lib/http.js';
-import { round2, toFloat, toInt } from '../../lib/php.js';
+import { phpEmpty, round2, toFloat, toInt } from '../../lib/php.js';
 import { qInt, qStr } from '../../lib/query.js';
 import { auditOptions, fetchAudit, parseFilters, roleAllowed } from '../../services/auditViewer.js';
 import { CustomerSegments } from '../../services/customerSegments.js';
+import { DRILL_METRICS, dashboardDrill } from '../../services/dashboardDrill.js';
+import { generateOverduePdf } from '../../services/overdueGarmentsPdf.js';
 
 type Q = Record<string, unknown>;
 type Raw = Record<string, any>;
@@ -94,7 +98,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     for (const p of payments) ledger.push({ date: p.payment_date, description: `Payment ${p.payment_number}`, debit: 0, credit: num(p.total_amount), order_id: p.order_id !== null ? num(p.order_id) : null });
     const ts = (d: string) => Date.parse(d.replace(' ', 'T') + 'Z');
     ledger.sort((a, b) => ts(b.date) - ts(a.date));
-    const outstanding = await scalar(db, 'SELECT COALESCE(SUM(due_amount),0) FROM accounts_receivable WHERE customer_id=? AND due_amount>0', [id]);
+    const outstanding = await scalar(db, 'SELECT COALESCE(SUM(due_amount),0) FROM accounts_receivable WHERE customer_id=? AND due_amount>=1', [id]);
     const walletBal = await scalar(db, 'SELECT balance FROM customer_wallet WHERE customer_id=?', [id]);
     return ok({ customer_id: id, outstanding: round2(toFloat(outstanding)), wallet_balance: round2(toFloat(walletBal || 0)), orders: ordersOut, payments, garments: garmentsOut, wallet, deliveries, feedback: feedbackOut, ledger });
   });
@@ -126,7 +130,9 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
          JOIN customers c ON c.id = p.customer_id
          LEFT JOIN orders o ON o.id = p.order_id
          WHERE ${fw} AND ${kind} GROUP BY pt.id ORDER BY pt.sort_order`, fp)).map((r) => ({ type_name: r.type_name, total: num(r.total) }));
-    const collections = await byMethod("p.payment_kind != 'Refund'");
+    const collectionsAll = await byMethod("p.payment_kind != 'Refund'");
+    const internalUse = collectionsAll.filter((c) => ['Own Use', 'Staff'].includes(c.type_name));
+    const collections = collectionsAll.filter((c) => !['Own Use', 'Staff'].includes(c.type_name));
     const refunds = await byMethod("p.payment_kind = 'Refund'");
     const totalCollections = round2(sum(collections.map((c) => c.total)));
     const totalRefunds = round2(sum(refunds.map((c) => c.total)));
@@ -144,7 +150,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
        JOIN payment_transactions ptx ON ptx.payment_id = p.id JOIN payment_types pt ON pt.id = ptx.payment_type_id
        WHERE ${fw} GROUP BY p.id ORDER BY p.payment_date DESC`, fp);
     return ok({
-      date, collections, refunds, total_collections: totalCollections, total_refunds: totalRefunds,
+      date, collections, internal_use: internalUse, refunds, total_collections: totalCollections, total_refunds: totalRefunds,
       net_collection: round2(totalCollections - totalRefunds), advance_received: advanceReceived,
       paid_count: num(counts?.paid_count ?? 0), partial_count: num(counts?.partial_count ?? 0), unpaid_count: num(counts?.unpaid_count ?? 0),
       total_outstanding: num(counts?.total_outstanding ?? 0),
@@ -166,10 +172,12 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     const dueDate = qStr(q.due_date);
     const ageing = qStr(q.ageing);
     const minAmount = qStr(q.min_amount);
-    let where = "ar.status = 'Open' AND ar.due_amount > 0.01";
+    const dq = qStr(q.q);
+    let where = "ar.status = 'Open' AND ar.due_amount >= 1";
     const params: unknown[] = [];
     if (customerSearch !== '') { where += ' AND (c.full_name LIKE ? OR c.mobile LIKE ?)'; params.push(`%${customerSearch}%`, `%${customerSearch}%`); }
     if (orderSearch !== '') { where += ' AND (o.order_number LIKE ? OR o.short_order_code LIKE ?)'; params.push(`%${orderSearch}%`, `%${orderSearch}%`); }
+    { const [qSql, qParams] = dueSearchClause(dq); where += qSql; params.push(...qParams); }
     if (dueDate !== '') { where += ' AND ar.due_date = ?'; params.push(dueDate); }
     if (minAmount !== '' && /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/.test(minAmount)) { where += ' AND ar.due_amount >= ?'; params.push(toFloat(minAmount)); }
     const ageingCase = `CASE
@@ -182,7 +190,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     if (ageing !== '') { where += ` AND (${ageingCase}) = ?`; params.push(ageing); }
     const rows = await db.query<Raw>(
       `SELECT ar.order_id, ar.total_amount, ar.paid_amount, ar.due_amount, ar.due_date,
-              c.full_name AS customer_name, c.mobile, o.order_number, o.short_order_code, o.order_date, ${ageingCase} AS ageing_bucket,
+              c.full_name AS customer_name, c.mobile, c.address, c.area, c.city, o.order_number, o.short_order_code, o.order_date, ${ageingCase} AS ageing_bucket,
               (SELECT MAX(p.payment_date) FROM payments p WHERE p.order_id = ar.order_id AND p.payment_kind != 'Refund') AS last_payment_date
        FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id JOIN customers c ON c.id = ar.customer_id
        WHERE ${where} ORDER BY ar.due_date, ar.id`, params); // ar.id: PHP leaves ties unspecified
@@ -200,6 +208,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     return ok({
       receivables: rows.map((r) => ({
         order_id: num(r.order_id), order_number: r.short_order_code ?? r.order_number, order_date: r.order_date, customer_name: r.customer_name, mobile: r.mobile,
+        address: [r.address, r.area, r.city].filter((x) => !phpEmpty(x)).join(', ').trim(),
         total_amount: num(r.total_amount), paid_amount: num(r.paid_amount), due_amount: num(r.due_amount), due_date: r.due_date,
         ageing_bucket: r.ageing_bucket, last_payment_date: r.last_payment_date,
       })),
@@ -210,12 +219,51 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
   });
 
   // ---- dashboard summary -------------------------------------------------------------------
+  // GET dashboard_drill?metric=...: the orders behind one dashboard number (same permission and store scoping as dashboard_summary).
+  route('dashboard_drill', async (req) => {
+    const ctx = await auth(req, 'dashboard.view');
+    noWorkshop(ctx.role_name);
+    const metric = String((req.query as Q).metric ?? '');
+    if (!Object.hasOwn(DRILL_METRICS, metric)) throw new ApiError('invalid_metric', 'Unknown dashboard card.', 422);
+    const data = await dashboardDrill.fetch(db, metric, ctx.store_id !== null ? [Number(ctx.store_id)] : null, todayIn(tz));
+    return ok({ title: data.title, rows: data.rows, total_due: data.total_due });
+  });
+
+  // GET due_list_pdf?q=&ageing=
+  for (const name of ['due_list_pdf', 'due_list_pdf.php']) {
+    app.get(`/${name}`, async (req: FastifyRequest, reply: FastifyReply) => {
+      await auth(req, 'accounts.view');
+      const qq = req.query as Q;
+      const r = await app.services.dueListPdf.generate(qStr(qq.q), qStr(qq.ageing));
+      if (!r.success || !r.file_path) throw new ApiError('pdf_failed', r.error ?? 'Could not generate the PDF.', 500);
+      const bytes = await readFile(r.file_path);
+      await unlink(r.file_path).catch(() => {});
+      return reply.header('Content-Disposition', `inline; filename="Due-List-${todayIn(tz)}.pdf"`).type('application/pdf').send(bytes);
+    });
+  }
+
+  // GET overdue_pdf?mode=summary|details
+  for (const name of ['overdue_pdf', 'overdue_pdf.php']) {
+    app.get(`/${name}`, async (req: FastifyRequest, reply: FastifyReply) => {
+      const ctx = await auth(req, 'dashboard.view');
+      noWorkshop(ctx.role_name);
+      const mode = String((req.query as Q).mode ?? 'summary');
+      if (mode !== 'summary' && mode !== 'details') throw new ApiError('invalid_mode', 'mode must be summary or details.', 422);
+      const r = await generateOverduePdf(db, mode, ctx.store_id !== null ? [Number(ctx.store_id)] : null, todayIn(tz), env.APP_NAME, tz);
+      if (!r.success || !r.file_path) throw new ApiError('pdf_failed', r.error ?? 'Could not generate the PDF.', 500);
+      const bytes = await readFile(r.file_path);
+      await unlink(r.file_path).catch(() => {});
+      return reply.header('Content-Disposition', `inline; filename="Overdue-Garments-${mode === 'details' ? 'Details' : 'Summary'}-${todayIn(tz)}.pdf"`).type('application/pdf').send(bytes);
+    });
+  }
+
   route('dashboard_summary', async (req) => {
     const ctx = await auth(req, 'dashboard.view');
     noWorkshop(ctx.role_name);
     const today = todayIn(tz);
     const [sf, sfp] = storeScope(ctx.store_id);
     const [sfn, sfnp] = storeScope(ctx.store_id, 'o', true);
+    const allowed = ctx.store_id !== null ? [Number(ctx.store_id)] : null;
     const statusCount = async (keys: string) =>
       num(await scalar(db, `SELECT COUNT(*) FROM orders o JOIN order_statuses s ON s.id=o.status_id WHERE s.status_key IN (${keys})${sf}`, sfp));
 
@@ -230,9 +278,13 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
       out_for_delivery: await statusCount("'out_for_delivery'"),
       delivered_today: num(await scalar(db, `SELECT COUNT(*) FROM orders o JOIN order_statuses s ON s.id=o.status_id WHERE s.status_key='delivered' AND DATE(o.updated_at)=?${sf}`, [today, ...sfp])),
       todays_sales: toFloat(await scalar(db, `SELECT COALESCE(SUM(grand_total),0) FROM orders o WHERE DATE(order_date) = ?${sf}`, [today, ...sfp])),
-      todays_collection: toFloat(await scalar(db, `SELECT COALESCE(SUM(p.total_amount),0) FROM payments p JOIN orders o ON o.id = p.order_id WHERE DATE(p.payment_date) = ?${sf}`, [today, ...sfp])),
-      outstanding: toFloat(await scalar(db, `SELECT COALESCE(SUM(ar.due_amount),0) FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id WHERE ar.due_amount > 0${sf}`, sfp)),
+      todays_collection: toFloat(await scalar(db, `SELECT COALESCE(SUM(p.total_amount),0) - COALESCE(SUM((SELECT SUM(x.amount) FROM payment_transactions x JOIN payment_types t ON t.id = x.payment_type_id WHERE x.payment_id = p.id AND t.type_name IN ('Own Use','Staff'))),0) FROM payments p JOIN orders o ON o.id = p.order_id WHERE DATE(p.payment_date) = ?${sf}`, [today, ...sfp])),
+      outstanding: toFloat(await scalar(db, `SELECT COALESCE(SUM(ar.due_amount),0) FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id WHERE ar.due_amount >= 1${sf}`, sfp)),
       pickup_pending: num(await scalar(db, `SELECT COUNT(*) FROM pickup_orders po LEFT JOIN orders o ON o.id = po.order_id WHERE po.status IN ('Requested','Scheduled','Assigned')${sfn}`, sfnp)),
+      outstanding_delivered: await dashboardDrill.outstandingAmount(db, allowed, true),
+      overdue_garments: await dashboardDrill.overdueGarmentCount(db, allowed, today),
+      due_today: await dashboardDrill.dueOrderCount(db, allowed, today),
+      due_tomorrow: await dashboardDrill.dueOrderCount(db, allowed, addDays(today, 1)),
       delivery_pending: num(await scalar(db, `SELECT COUNT(*) FROM delivery_orders do_ JOIN orders o ON o.id = do_.order_id WHERE do_.status IN ('Pending','Assigned','Out for Delivery')${sf}`, sfp)),
     };
 
@@ -249,7 +301,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
     const byMode = (await db.query<Raw>(
       `SELECT pt.type_name, COALESCE(SUM(ptx.amount),0) total FROM payment_transactions ptx
        JOIN payment_types pt ON pt.id = ptx.payment_type_id JOIN payments p ON p.id = ptx.payment_id JOIN orders o ON o.id = p.order_id
-       WHERE p.payment_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)${sf} GROUP BY pt.id ORDER BY total DESC`, sfp)).map((r) => ({ label: r.type_name, total: num(r.total) }));
+       WHERE p.payment_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY) AND pt.type_name NOT IN ('Own Use','Staff')${sf} GROUP BY pt.id ORDER BY total DESC`, sfp)).map((r) => ({ label: r.type_name, total: num(r.total) }));
     const topGarments = (await db.query<Raw>(
       `SELECT garment_name, SUM(qty) AS qty FROM (
          SELECT g.garment_name, oi.quantity AS qty FROM order_items oi JOIN garments g ON g.id = oi.garment_id JOIN orders o ON o.id = oi.order_id
@@ -374,6 +426,8 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
       const m = r.payment_kind === 'Refund' ? refunds : collections;
       m.set(r.type_name, (m.get(r.type_name) ?? 0) + num(r.total));
     }
+    const internalUse = new Map<string, number>();
+    for (const k of ['Own Use', 'Staff']) if (collections.has(k)) { internalUse.set(k, collections.get(k)!); collections.delete(k); }
     const advance = round2(toFloat(await scalar(db, "SELECT COALESCE(SUM(credit),0) FROM wallet_transactions WHERE DATE(created_at) BETWEEN ? AND ? AND txn_type = 'Deposit'", range)));
     const [paid] = await run(`SELECT SUM(ar.due_amount <= 0.01) AS paid, SUM(ar.due_amount > 0.01 AND ar.paid_amount > 0.01) AS partial, SUM(ar.due_amount > 0.01 AND ar.paid_amount <= 0.01) AS unpaid FROM accounts_receivable ar JOIN orders o ON o.id = ar.order_id WHERE ar.status = 'Open'${sf}`, sfp);
     const newCustomers = num(await scalar(db, 'SELECT COUNT(*) FROM customers WHERE DATE(created_at) BETWEEN ? AND ?', range));
@@ -405,7 +459,7 @@ export async function registerMobileReportRoutes(app: FastifyInstance) {
         top_garments: byGarment.map((r) => ({ garment_name: r.garment_name, item_count: Math.trunc(num(r.item_count)), revenue: r.revenue !== null ? money(r.revenue) : null })),
       },
       payments: {
-        collections: kv(collections), refunds: kv(refunds),
+        collections: kv(collections), internal_use: kv(internalUse), refunds: kv(refunds),
         total_collected: round2(sum([...collections.values()])), total_refunded: round2(sum([...refunds.values()])),
         advance_deposits: advance,
         open_receivables: { paid: num(paid?.paid ?? 0), partial: num(paid?.partial ?? 0), unpaid: num(paid?.unpaid ?? 0) },

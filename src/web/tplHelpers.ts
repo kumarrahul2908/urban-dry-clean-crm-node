@@ -9,6 +9,7 @@ export async function tplHelpers(ctx: WebCtx, extra: Record<string, any> = {}): 
   return {
     u: (p: string) => ctx.baseUrl(p),
     money: (v: unknown) => money(v),
+    rate: (v: unknown) => ctx.rate(v),
     fdate: (v: unknown, fmt?: string) => ctx.date(v, fmt),
     fdatetime: (v: unknown, fmt?: string) => ctx.datetime(v, fmt),
     csrfField: () => String(ctx.csrfField()),
